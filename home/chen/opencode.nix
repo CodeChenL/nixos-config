@@ -227,6 +227,14 @@ in
       webServerEnabled = true;
       webServerPort = 4747;
       webServerHost = "0.0.0.0";
+      # 网络暴露必须带鉴权（插件启动断言）。注意：仅设 apiToken 时 UI 的
+      # index.html 仍会无条件注入自动令牌，等于对局域网裸奔；Basic Auth 拦截
+      # 含静态页在内的全部请求（浏览器原生弹窗）。API 调用需 Basic 凭据 +
+      # x-opencode-mem-token 头（Authorization 已被 Basic 占用，Bearer 仅在
+      # 关闭 Basic 时生效）。密码/令牌经 file:// 间接读取，不落 nix store。
+      webServerAuthUsername = "chen";
+      webServerAuthPassword = "file://~/nixos-config/secrets/opencode/mem-web.pass";
+      webServerApiToken = "file://~/nixos-config/secrets/opencode/mem-web.token";
       maxVectorsPerShard = 50000;
       autoCleanupEnabled = true;
       autoCleanupRetentionDays = 30;
