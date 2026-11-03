@@ -138,6 +138,14 @@ let
       startup_timeout_sec = 30;
       tool_timeout_sec = 600;
     };
+    # DeepWiki by Devin（官方 https://docs.devin.ai/work-with-devin/deepwiki-mcp）：
+    # 公共仓库文档结构/内容/问答（read_wiki_structure / read_wiki_contents /
+    # ask_question），免费无鉴权；Streamable HTTP /mcp 端点（SSE /sse 已弃用）。
+    mcp_servers.deepwiki = {
+      url = "https://mcp.deepwiki.com/mcp";
+      startup_timeout_sec = 60;
+      tool_timeout_sec = 600;
+    };
   };
 
   codexConfigTemplate = pkgs.concatText "codex-config.toml" [

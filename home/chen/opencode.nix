@@ -115,6 +115,13 @@ in
             };
           };
         }) // {
+          # DeepWiki by Devin（官方 https://docs.devin.ai/work-with-devin/deepwiki-mcp）：
+          # 公共仓库文档结构/内容/问答（read_wiki_structure / read_wiki_contents /
+          # ask_question），免费无鉴权；Streamable HTTP /mcp 端点。
+          deepwiki = {
+            type = "remote";
+            url = "https://mcp.deepwiki.com/mcp";
+          };
           rea = {
             type = "local";
             command = [ "${pkgs.rea}/bin/rea" "mcp" ];
@@ -152,17 +159,21 @@ in
 
   # cli.json: TUI/CLI 显示偏好（v2 "CLI settings"）。HM 托管后 /settings 对话框的
   # 改动在下次 switch 会被覆盖（store 符号链接）——调整请改此处声明。
-  # 2026-10-19 同步自 /settings：scrollbar=false、permissions=autoaccept。
-  # 注意：approval 插件已停用 + autoaccept = 所有工具调用自动执行、无逐次确认。
+  # 2026-11-04 全量同步自 /settings：scrollbar=true、diffs 细项（view/tree/single）、
+  # 新增 tabs/scroll/attention/terminal 段。
+  # 注意：approval 插件已停用 + permissions=autoaccept = 所有工具调用自动执行、
+  # 无逐次确认。
   xdg.configFile."opencode/cli.json" = {
     force = true;
     text = builtins.toJSON {
       "$schema" = "https://opencode.ai/v2/cli.json";
       theme = { name = "opencode"; };
-      diffs = { wrap = "word"; };
+      animations = true;
+      diffs = { wrap = "word"; view = "auto"; tree = true; single = false; };
+      prompt = { paste = "compact"; image_preview = true; };
       session = {
         sidebar = "auto";
-        scrollbar = false;
+        scrollbar = true;
         thinking = "hide";
         markdown = "rendered";
         grouping = "auto";
@@ -171,11 +182,10 @@ in
         image_preview = true;
         new_location = "launch";
       };
-      animations = true;
-      prompt = {
-        paste = "compact";
-        image_preview = true;
-      };
+      tabs = { layout = "horizontal"; indicators = "status"; mode = "on"; };
+      scroll = { acceleration = true; };
+      attention = { notifications = true; sound = true; volume = 1; };
+      terminal = { copy = "manual"; };
     };
   };
 
