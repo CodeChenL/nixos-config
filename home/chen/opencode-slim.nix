@@ -113,8 +113,9 @@ in
     maxRetainedSnapshots = 20;
     maxSessionsPerAgent = 4;
     concurrency.defaultConcurrency = 4;
-    # A total runtime deadline, not an inactivity timeout. Cancelled sessions remain resumable.
-    wallClockTimeoutMs = 2 * 60 * 60 * 1000;
+    # wallClockTimeoutMs 不设：默认 0 = 无硬时限（slim schema 的 literal(0)）。
+    # 需要限时再写显式值（60000~2147483647）；到期仅请求宿主停会话，
+    # 会话保留可 task_revive 续跑。
     abortGraceMs = 30000;
     stopConfirmationMs = 10000;
   };
