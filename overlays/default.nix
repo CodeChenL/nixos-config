@@ -185,6 +185,14 @@ in
 
   inherit ngrLibraries claude-skills;
 
+  # CodeGraphContext（CGC）：本地代码图谱 MCP/CLI，Kuzu 嵌入式后端
+  # （打包裁剪策略见 pkgs/codegraphcontext/default.nix 注释）。
+  codegraphcontext = final.callPackage ./pkgs/codegraphcontext {
+    # 用 python313 套件：unstable 默认 3.14 会让 kuzu 0.11.3 源码构建失败
+    # （上游已归档、无 3.14 支持），而 CGC 又要求 mcp>=2.2（stable 只有 1.26）
+    python3Packages = final.unstable.python313Packages;
+  };
+
   gleam = prev.gleam.overrideAttrs (oldAttrs: {
     checkFlags = (oldAttrs.checkFlags or [ ]) ++ [
       "--skip=tests::escript_success_with_dependency"
