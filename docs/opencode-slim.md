@@ -29,16 +29,17 @@ K31→gpt 次序（Opus→K31→Sol）。
 | --- | --- | --- | --- | --- |
 | `opus55` | Opus 5.5 max → K31 | K31 → Opus 5.5 max → Sol | Opus 5.5 max → K31 → Sol | 思考深度经 `output_config.effort` 可调（无需 -thinking 模型） |
 | `astra`（默认） | Astra xhigh → K31 | K31 → Astra xhigh | K31 → Sol xhigh | 重推理家族 |
-| `astra-fast` | Astra Fast xhigh → K31 | K31 → Astra Fast xhigh | K31 → Sol xhigh | astra 的 -fast 通道变种 |
+| `astra-fast` | Astra Fast xhigh → K31 | K31 → Astra Fast xhigh | K31 → Sol Fast xhigh | astra 的 -fast 通道变种 |
 | `sol` | Sol xhigh → K31 | K31 → Sol xhigh | K31 → Sol xhigh | Sol 家族 |
-| `sol-fast` | Sol Fast xhigh → K31 | K31 → Sol Fast xhigh | K31 → Sol xhigh | sol 的 -fast 通道变种 |
+| `sol-fast` | Sol Fast xhigh → K31 | K31 → Sol Fast xhigh | K31 → Sol Fast xhigh | sol 的 -fast 通道变种 |
 
-fast 变种相对基础套只把家族模型 ID 加 `-fast` 后缀（同家族 -fast 通道），模型与
-思考档位不变、尾巴不变。`designer` 第 2 位是家族 head；`fixer`/`observer` 第 2 位
-固定 GPT-6.1 Sol xhigh（跨家兜底：kimi 失败先落 Sol 重推理档；`opus55` 中按家族
-套 K31→gpt 次序落第 3 位）。随后统一 MiMo → DeepSeek → MiniMax（MiMo 2.6 Pro
-接替原 K3.1 Pro 的中段槽位，MiniMax 收尾）；`oracle` 次位 Kimi K3.1 Pro Highspeed
-后同尾；`explorer` 保持检索型尾巴（DeepSeek→Luna-fast→MiMo→MiniMax）。
+fast 变种把套内**所有 gpt 系模型** ID 加 `-fast` 后缀（家族 head 与 Sol 兜底均走
+-fast 通道），模型与思考档位不变、尾巴不变。`designer` 第 2 位是家族 head；
+`fixer`/`observer` 第 2 位固定 GPT-6.1 Sol xhigh（fast 套为 Sol Fast；跨家兜底：
+kimi 失败先落 Sol 重推理档；`opus55` 中按家族套 K31→gpt 次序落第 3 位）。随后统一
+MiMo → DeepSeek → MiniMax-M3.1-Flash（MiMo 2.6 Pro 接替原 K3.1 Pro 的中段槽位，
+MiniMax-M3.1-Flash 收尾）；`oracle` 次位 Kimi K3.1 Pro Highspeed 后同尾；`explorer`
+保持检索型尾巴（DeepSeek→Luna-fast→MiMo→MiniMax-M3.1-Flash）。
 `orchestrator` 主模型始终由 `/model` 手选，其 fallback 链为 claude → astra →
 sol → k31 → 通用兜底（不随 preset 切换）。
 
@@ -53,9 +54,13 @@ sol → k31 → 通用兜底（不随 preset 切换）。
 | 常规实现、设计、视觉分析 | `fixer`、`designer`、`observer` |
 | 架构咨询 | `oracle` |
 
-后台并发默认最多 4 个任务。2 小时是任务的**总运行时间上限**，并非无活动超时；
-超时或取消后保留子会话，使用 `task_status` 查看、`task_result` 取结果、`task_revive` 续接。
-`maxSessionsPerAgent = 4` 控制保留池，不是另一个并发上限。
+后台并发不设上限（`defaultConcurrency` 默认 0），无 wall-clock 硬时限（`wallClockTimeoutMs` 默认 0）。
+任务停止或取消后保留子会话，使用 `task_status` 查看、`task_result` 取结果、
+`task_revive(task_id, prompt)` 续跑——在主会话发起，续跑发生在同一子会话内。
+`maxSessionsPerAgent = 10`（schema 上限）控制保留池，不是并发上限。
+注意：slim 的提示词不会主动建 todo，todo 驱动的自动唤醒（`orchestratorWake`）在
+纯 omos 用法下不会触发；长程任务建议开工时显式要求建 todo 清单，或直接派后台
+子任务走 children 唤醒 + `task_revive`。
 
 fallback 允许一次宿主重试后切换模型，后续切换间隔 500ms。
 V1 内部完成通知和自动继续优先沿用已切换的模型；新的用户轮次可重新选择。

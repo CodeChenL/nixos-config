@@ -2,7 +2,7 @@ let
   model = id: variant: { inherit id variant; };
   # MiMo 当前目录不暴露变体；固定 #high 会在 fallback 重试前触发
   # VariantUnavailableError，导致切换成功后停住。使用模型默认档位。
-  # 2.6 Pro 接替 k3.1-pro 的中段强兜底槽位（MiniMax 收尾）。
+  # 2.6 Pro 接替 k3.1-pro 的中段强兜底槽位（MiniMax-M3.1-Flash 收尾）。
   mimo = "xiaomi-token-plan-cn/mimo-v2.6-pro";
   k31 = model "kimi-code-plan-cn/k3.1-pro-highspeed" "max";
   # 家族首发模型（preset 按首发模型分）：
@@ -22,13 +22,13 @@ let
   rest = [
     mimo
     (model "deepseek/deepseek-flash" "max")
-    "minimax-cn-coding-plan/MiniMax-M3"
+    "minimax-cn-coding-plan/MiniMax-M3.1-Flash"
   ];
   restSearch = [
     (model "deepseek/deepseek-flash" "max")
     lunaFast
     mimo
-    "minimax-cn-coding-plan/MiniMax-M3"
+    "minimax-cn-coding-plan/MiniMax-M3.1-Flash"
   ];
 
   # ── 子代理模型阵容（preset）────────────────────────────────────
@@ -38,18 +38,19 @@ let
   # designer/fixer/observer 要的是快与视觉（k3.1 系含图像输入），统一
   # k3.1-pro-highspeed 首发、家族 head 不进 fixer/observer。designer 的家族
   # head 上到第 2 首发位（设计判断受益强模型）；fixer/observer 第 2 位固定
-  # Sol xhigh 跨家兜底（kimi 失败先落 Sol，再走统一尾巴）。opus55：fixer/
+  # Sol 跨家兜底（kimi 失败先落 Sol，再走统一尾巴）。fast 套内所有 gpt 系
+  # 模型（家族 head 与 Sol 兜底）一律走 -fast 通道。opus55：fixer/
   # observer 跟随家族套的 k31→gpt 次序（Opus 首发、Sol 第 3 位），designer 的
   # Opus 占家族套的第 2 首发位（k31 首发、Sol 第 3 位）。
   # preset 与顶层 agents（skills/mcps）按字段合并，顶层不写 model 即不覆盖。
   # orchestrator 不进 preset：preset 一旦设置 orchestrator.model 就会固定
   # 主会话模型（stripOrchestratorModel 失效），其 fallback 链留在顶层 agents。
-  mkFamily = head: {
+  mkFamily = head: gpt2: {
     explorer = restSearch;
     oracle = [ head k31 ] ++ rest;
     designer = [ k31 head ] ++ rest;
-    fixer = [ k31 solHead ] ++ rest;
-    observer = [ k31 solHead ] ++ rest;
+    fixer = [ k31 gpt2 ] ++ rest;
+    observer = [ k31 gpt2 ] ++ rest;
   };
   mkFamilyAll = head: {
     explorer = [ head ] ++ restSearch;
@@ -60,10 +61,10 @@ let
   };
   lineups = {
     opus55 = mkFamilyAll claude;
-    astra = mkFamily astraHead;
-    astra-fast = mkFamily astraFastHead;
-    sol = mkFamily solHead;
-    sol-fast = mkFamily solFastHead;
+    astra = mkFamily astraHead solHead;
+    astra-fast = mkFamily astraFastHead solFastHead;
+    sol = mkFamily solHead solHead;
+    sol-fast = mkFamily solFastHead solFastHead;
   };
   mkPreset = lineup: {
     agents = builtins.mapAttrs (_: chain: { model = chain; }) lineup;
@@ -110,13 +111,12 @@ in
   };
   backgroundJobs = {
     strategy = "checkpoint-compatible";
-    maxRetainedSnapshots = 20;
-    maxSessionsPerAgent = 4;
-    concurrency.defaultConcurrency = 4;
-    # wallClockTimeoutMs 不设：默认 0 = 无硬时限（slim schema 的 literal(0)）。
-    # 需要限时再写显式值（60000~2147483647）；到期仅请求宿主停会话，
-    # 会话保留可 task_revive 续跑。
-    abortGraceMs = 30000;
+    # 并发不设上限：defaultConcurrency 默认 0 = 不设默认上限（写死的 4 已撤）。
+    # maxSessionsPerAgent=10（schema 上限；默认 2，保留池，非并发上限）。
+    # wallClockTimeoutMs 同样不设（默认 0 = 无硬时限）。
+    # maxRetainedSnapshots / abortGraceMs 在 3.0.6 已移除（写入仅报
+    # removed-key 警告并被忽略），不再声明。
+    maxSessionsPerAgent = 10;
     stopConfirmationMs = 10000;
   };
 
