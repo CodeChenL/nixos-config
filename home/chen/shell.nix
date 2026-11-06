@@ -14,6 +14,11 @@
     profileExtra = ''
       export LANGUAGE=en_US
       export LANG=en_US.UTF-8
+      # Context7 API key：运行时从 secrets 读取（不落 nix store；无文件则不设，
+      # 避免空值变量顶掉匿名回退）
+      if [ -s "$HOME/nixos-config/secrets/opencode/context7.key" ]; then
+        export CONTEXT7_API_KEY="$(cat "$HOME/nixos-config/secrets/opencode/context7.key")"
+      fi
       export PATH="$PATH:$HOME/.cargo/bin:$HOME/.local/bin"
     '';
 

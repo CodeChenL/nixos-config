@@ -20,8 +20,41 @@ let
     fi
     ${pkgs.coreutils}/bin/chmod 0600 "$password_file"
 
+    # Context7 API key：供服务端 spawn 的工具/MCP 继承（运行时读 secrets，不落 store）
+    if [ -s "$HOME/nixos-config/secrets/opencode/context7.key" ]; then
+      export CONTEXT7_API_KEY="$(< "$HOME/nixos-config/secrets/opencode/context7.key")"
+    fi
+
+    # service 模式（--service）的密码权威通道是 ~/.config/opencode/service.json 的
+    # password 键；OPENCODE_PASSWORD / OPENCODE_SERVER_PASSWORD 在该模式下均被忽略
+    # （2026-11-05 隔离 XDG 实测）。启动前把 web-password 同步进去：只写 password
+    # 键（hostname/port 走下方 flag，实测生效），且不走 `opencode service set`
+    # （避免密码进 argv，也避免其附带的停服务副作用）。
+    ${pkgs.python3}/bin/python3 - "$password_file" <<'PY'
+import json, os, sys
+pw = open(sys.argv[1]).read().strip()
+path = os.path.expanduser('~/.config/opencode/service.json')
+os.makedirs(os.path.dirname(path), exist_ok=True)
+cfg = {}
+if os.path.exists(path):
+    try:
+        cfg = json.load(open(path))
+    except Exception:
+        cfg = {}
+cfg['password'] = pw
+tmp = path + '.tmp'
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, 'w') as f:
+    json.dump(cfg, f)
+os.replace(tmp, path)
+PY
+
+    export OPENCODE_PASSWORD="$(< "$password_file")"
     export OPENCODE_SERVER_PASSWORD="$(< "$password_file")"
-    exec ${pkgs.opencode-v2}/bin/opencode serve \
+    # --service = 占据"共享后台服务"槽位并注册到 ~/.local/state/opencode/service.json：
+    # 所有 opencode CLI/TUI/api/pair 通过服务发现自动连接本进程（含鉴权），
+    # 裸 `opencode` 即默认连本服务，客户端零配置。
+    exec ${pkgs.opencode-v2}/bin/opencode serve --service \
       --hostname 0.0.0.0 \
       --port 4096 \
       --print-logs \
@@ -32,7 +65,9 @@ let
     && pkgs.stdenv.hostPlatform.system == "x86_64-linux";
 in
 {
-  # ocs reuses the opencode serve backend managed by opencode-web.service.
+  # opencode-web.service 自 2026-11-05 起以 `serve --service` 占据共享服务槽位：
+  # 所有 opencode CLI/TUI/api/pair 经 ~/.local/state/opencode/service.json 自动发现
+  # 并连接（含鉴权），裸 `opencode` 即默认连本服务。ocs 仅保留为显式 --server 入口。
   home.sessionVariables = {
     OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS = "true";
     OPENCODE_ENABLE_EXA = "1";
@@ -78,13 +113,23 @@ in
       ];
       update = "disable";
       default_agent = "orchestrator";
-      # 基线全部 ask：交由宿主权限机制逐次确认。opencode-approval 插件已停用
-      # （包仍保留在 overlays 中，需要时再挂载）；无插件时高风险自动裁决不可用。
+      # 2026-11-06：buffer 15%→25%，压缩更早触发、单次摘要负载更小（A733 会话
+      # 曾因全量摘要过重出现孤儿压缩任务锁死 busy）。
+      compaction = {
+        buffer = "25%";
+      };
+      # 2026-11-05 用户决定"全局放开权限"：原基线全部 ask 会让后台子会话的每次
+      # 工具调用挂起在 slim task-session-manager 的 background child input wait
+      # （无 client 自动应答，仅 permission.replied 可解），实测单次最长挂 20.4min、
+      # 单任务累计阻塞 103min（见 memory: background child permission waits）。
+      # 改全局 allow 后 *.env/secrets 读取随之放行；如需兜底可在本列表末尾追加
+      # deny 规则（last match wins），例如 { action="read"; resource="*.env"; effect="deny"; }。
+      # opencode-approval 插件已停用（包仍保留在 overlays 中，需要时再挂载）。
       permissions = [
         {
           action = "*";
           resource = "*";
-          effect = "ask";
+          effect = "allow";
         }
       ];
       lsp = true;
@@ -115,6 +160,15 @@ in
             };
           };
         }) // {
+          # CodeGraphContext（CGC）：本地代码→图数据库的语义查询
+          # （调用链/依赖/死代码/原生 Cypher，Kuzu 嵌入式后端）。
+          # Kuzu 单写锁：所有实例统一经 cgc-gateway 网关共享一个进程
+          # （systemd 用户服务，回环监听）；建图用 MCP 工具 add_code_to_graph，
+          # 网关运行时 CLI 数据库命令会撞锁（CGC 设计如此，走 MCP/HTTP 接口）。
+          cgc = {
+            type = "remote";
+            url = "http://127.0.0.1:18801/api/v1/mcp";
+          };
           # DeepWiki by Devin（官方 https://docs.devin.ai/work-with-devin/deepwiki-mcp）：
           # 公共仓库文档结构/内容/问答（read_wiki_structure / read_wiki_contents /
           # ask_question），免费无鉴权；Streamable HTTP /mcp 端点。
@@ -157,15 +211,17 @@ in
   # v2 下 tui.json 是应用自身状态文件（CLI 主题/kv），不再由 HM 托管；
   # TUI 插件改由 opencode.json plugins 列表的 exports["./tui"] 自动加载。
 
-  # cli.json: TUI/CLI 显示偏好（v2 "CLI settings"）。HM 托管后 /settings 对话框的
-  # 改动在下次 switch 会被覆盖（store 符号链接）——调整请改此处声明。
+  # cli.json: TUI/CLI 显示偏好（v2 "CLI settings"）。**必须物化为普通文件**，
+  # 不能走 xdg.configFile 符号链接：实测 cli 配置模块读不到符号链接（读空即
+  # 回退全默认），随后其文件监视器 3 秒内把默认值回写覆盖（2026-11-04 复现）。
+  # 激活步骤用 rename 就地部署（与应用自身写回同机制，无删除窗口）；
+  # /settings 的运行时改动在下次 switch 仍会被此处声明覆盖——调整请改此处。
   # 2026-11-04 全量同步自 /settings：scrollbar=true、diffs 细项（view/tree/single）、
   # 新增 tabs/scroll/attention/terminal 段。
-  # 注意：approval 插件已停用 + permissions=autoaccept = 所有工具调用自动执行、
-  # 无逐次确认。
-  xdg.configFile."opencode/cli.json" = {
-    force = true;
-    text = builtins.toJSON {
+  # 注意：2026-11-05 起 permissions 全局 allow（见上方 opencode.json 注释）+ approval
+  # 插件停用 + TUI permissions=autoaccept = 所有工具调用自动执行、无逐次确认。
+  home.activation.materializeOpencodeCli = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    src=${pkgs.writeText "opencode-cli.json" (builtins.toJSON {
       "$schema" = "https://opencode.ai/v2/cli.json";
       theme = { name = "opencode"; };
       animations = true;
@@ -186,8 +242,19 @@ in
       scroll = { acceleration = true; };
       attention = { notifications = true; sound = true; volume = 1; };
       terminal = { copy = "manual"; };
-    };
-  };
+    })}
+    dst="$HOME/.config/opencode/cli.json"
+    # 语义相同则不动（容忍应用把 JSON 重排版），否则 rename 就地替换
+    if [ -f "$dst" ] && [ ! -L "$dst" ] && ${pkgs.python3}/bin/python3 -c \
+        "import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))==json.load(open(sys.argv[2])) else 1)" \
+        "$src" "$dst" 2>/dev/null; then
+      :
+    else
+      cp "$src" "$HOME/.config/opencode/cli.json.tmp"
+      chmod 600 "$HOME/.config/opencode/cli.json.tmp"
+      mv -f "$HOME/.config/opencode/cli.json.tmp" "$dst"
+    fi
+  '';
 
   xdg.configFile."opencode/oh-my-opencode-slim.jsonc" = {
     force = true;
@@ -216,7 +283,15 @@ in
 
       使用 git 提交时不要使用任何 ai/agent 签名。
 
+      任何 `git commit` 都必须以用户在当前会话中的明确指示为依据；用户没有要求提交的改动，保留在工作区即可。历史会话中的提交授权不延续到新会话或后续改动，不能依据过往授权、任务描述或模型判断自行提交。
+
+      长程或多步任务实行目标循环纪律：开工前先明确目标和可观察的成功标准，并用 todo 工具建立任务清单（每步只含一个动作、恰好一个 in_progress、状态变化即时标记）；每个成功标准都要有真实表面的可观察证据（命令输出、文件差异、测试结果等），仅跑通测试不等于完成；上下文压缩、中断或续跑时，先重读目标、清单与已有证据再继续，不要推倒重新规划；目标未全部达成且证据未齐之前不要自行收尾。
+
+      工具选型（主动但不滥用）：分析本地代码的调用链、影响面、跨文件关系时优先用 CGC 图查询（cgc MCP 的 analyze/find/query；仓库未建图先用 add_code_to_graph 建图，大仓只索引相关子树；注意 cgc-gateway 网关运行期间不要跑 CLI 数据库命令——Kuzu 单写锁，走 MCP/HTTP 接口）；纯文本与符号名搜索仍走 grep 类工具。理解公开 GitHub 仓库的架构、设计、用法时用 DeepWiki（先 read_wiki_structure 再按需 read_wiki_contents/ask_wiki_question），代码模式搜索不归它管。图与 wiki 的查询结果是线索，须以实际文件内容复核后再作为证据；简单定位不必兴师动众。context7 走配额（免费档 1000 次/月），常规文档问题优先 DeepWiki/webfetch/gh_grep 兜底，冷门库或需最新版本语义再用 context7。
+
       除非用户明确声明需要做严格测试，否则不要过度书写测试代码。
+
+      避免过度工程化：一次改动做一次相称的验证即收口，不要层层前置/后置检查、护栏、埋点、防御性包装或抽象层；目标循环只要求成功标准级的证据，不要逐步骤前后置核对。验证深度与任务风险相称：任务没要求的测试、日志、证据归档不加，先有具体失败迹象再排查，不为假设性问题建机制。
     '';
   };
 
@@ -277,6 +352,26 @@ in
     };
   };
 
+  # CGC 网关：单进程持有 Kuzu 图库并暴露 REST + MCP（streamable HTTP）。Kuzu 是单写锁，
+  # 多个 opencode server/并行会话/CLI 统一经它共享（CGC 官方的多客户端形态）。
+  # 仅回环监听；CGC_ALLOWED_ROOTS 放开家目录（MCP 路径沙箱只认 CWD+该变量）。
+  systemd.user.services.cgc-gateway = {
+    Unit = {
+      Description = "CodeGraphContext Gateway (REST + MCP streamable HTTP, Kuzu embedded)";
+      After = [ "network.target" ];
+    };
+    Service = {
+      ExecStart = "${pkgs.codegraphcontext}/bin/cgc api start --host 127.0.0.1 --port 18801";
+      Environment = [ "CGC_ALLOWED_ROOTS=/home/chen" ];
+      Restart = "on-failure";
+      RestartSec = 3;
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  # 生命周期统一走 systemctl --user {stop|restart} opencode-web。Restart=always：
+  # `opencode service stop/set` 等造成的瞬时停机由 systemd 自动拉起并重新注册，
+  # 收敛为单一实例（勿用 `opencode service restart`——它会拉起脱离 systemd 的第二实例）。
   systemd.user.services.opencode-web = lib.mkIf (osConfig.networking.hostName == "ChenIdeaCentre") {
     Unit = {
       Description = "OpenCode Serve Backend";
@@ -288,7 +383,7 @@ in
 
     Service = {
       ExecStart = opencodeServerLauncher;
-      Restart = "on-failure";
+      Restart = "always";
       RestartSec = 5;
       WorkingDirectory = "/";
       Environment = [
