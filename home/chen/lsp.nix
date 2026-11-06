@@ -93,8 +93,15 @@
       west
       jsonschema
       pyelftools
+      # data-scientist 技能的分析栈（预装后无需 uv/ensure-py-deps 运行时安装）
+      duckdb
+      polars
+      pyarrow
+      matplotlib
+      pandas
     ]))
     uv
+    duckdb
 
     # ── Node.js ─────────────────────────────────────────────────
     nodejs
