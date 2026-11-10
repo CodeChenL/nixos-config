@@ -30,7 +30,12 @@
             GPG_PREVIOUS_HASH=$(${pkgs.coreutils}/bin/cat "$GPG_STAMP")
           fi
 
-          if [ "$GPG_CURRENT_HASH" != "$GPG_PREVIOUS_HASH" ]; then
+          # 触发导入的两个条件：secrets 内容变化，或私钥不在 keyring
+          # （2026-11-11 教训：~/.gnupg 密钥环文件被外部删除后 stamp 仍认为
+          # 已导入，签名报"缺少私钥"永不自愈）。若此处 list 因 keyboxd 状态
+          # 脱节误判，import 幂等无害；仍不自愈时手动 gpgconf --kill all。
+          if [ "$GPG_CURRENT_HASH" != "$GPG_PREVIOUS_HASH" ] || \
+             ! ${pkgs.gnupg}/bin/gpg --list-secret-keys 0CD0983EE24BB4F21897E92075B292EBF683FF87 >/dev/null 2>&1; then
             ${pkgs.gnupg}/bin/gpg --batch --import "$GPG_SECRET_KEY"
             if [ -f "$GPG_OWNERTRUST" ]; then
               ${pkgs.gnupg}/bin/gpg --batch --import-ownertrust "$GPG_OWNERTRUST"
