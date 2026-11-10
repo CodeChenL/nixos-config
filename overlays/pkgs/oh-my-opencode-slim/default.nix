@@ -1,22 +1,22 @@
 { final, prev, ... }:
 
 let
-  version = "3.0.6";
+  version = "3.0.7";
   bun = final.unstable.bun;
   # 宿主（opencode-v2）编译期 catalog：github.com/anomalyco/opencode 的
   # package.json → workspaces.catalog。@opentui/* 与 solid-js 由 TUI 宿主与插件
   # 共享进程全局状态（OPENTUI_* 环境变量注册表），必须与宿主内嵌版本完全一致，
   # 否则 TUI 插件加载时报 "already registered with different configuration"。
-  # 当前对应 opencode-v2 2.2.5（catalog @opentui 0.8.0）；升级 opencode-v2 版本时同步更新这三个值。
+  # 当前对应 opencode-v2 2.2.6（catalog @opentui 0.8.1）；升级 opencode-v2 版本时同步更新这三个值。
   hostCatalog = {
-    "@opentui/core" = "0.8.0";
-    "@opentui/solid" = "0.8.0";
+    "@opentui/core" = "0.8.1";
+    "@opentui/solid" = "0.8.1";
     "solid-js" = "1.9.17";
   };
   src = prev.fetchzip {
-    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/5c6655f0b7d36b0e7c1b3e537eedf799ee971102";
+    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/89b5a7438f290680cf9e4f9d037b93c6ff2d6c30";
     extension = "tar.gz";
-    hash = "sha256-lzAZC+L8hjrIBJ1iAg4vlHdf8tz9MQqo7Q47hMZnt0Y=";
+    hash = "sha256-0EuxI99ldDkqjx4XybIJgprrhGDoXFG3eoArSawn/U0=";
   };
   # PR #1415（v2 retry-hook fallback + review 修正）已合入上游 3.0.3，不再打补丁。
   patches = [ ];

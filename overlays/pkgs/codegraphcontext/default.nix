@@ -44,8 +44,8 @@ python3Packages.buildPythonApplication rec {
     owner = "CodeGraphContext";
     repo = "CodeGraphContext";
     # 0.6.13 尚未打 tag（上游 tag 止于 v0.5.7），按 main 提交钉住
-    rev = "6e57a6ae1a6b8ce096a88f4464374d880327066f";
-    hash = "sha256-SriwPud+p4bWkp7X+y6mf1g1vxac1wUnlenamdU8oy8=";
+    rev = "6ed71a9f03f8eefec5bf7c38d638425efdf92ffe";
+    hash = "sha256-S+D790hsJCq+A9JeL/qhEsKAaUcgAQTac/1jxqmBdKA=";
   };
 
   build-system = with python3Packages; [ setuptools ];

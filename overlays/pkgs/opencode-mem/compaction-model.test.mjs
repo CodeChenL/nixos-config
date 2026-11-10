@@ -61,6 +61,9 @@ function fixture(current = session, options = {}) {
     // 必须是可构造的 Date 子类：memory-provenance 里有 `value instanceof Date` / `new Date(...)`。
     Date: class extends globalThis.Date { static now() { return 123; } },
     CONFIG: { compaction: { enabled: options.enabled ?? true, memoryLimit: 7 } },
+    // 2.41.1+ 的 event hook 头部读取 setup 作用域的清理守卫；桩为"未清理"。
+    // （CONFIG.autoCaptureEnabled 缺省为假，捕获/看门狗特性路径在本测试中不进入。）
+    cleanedUp: false,
     isConfigured: () => options.configured ?? true,
     getTags: (path) => {
       assert.equal(path, directory);

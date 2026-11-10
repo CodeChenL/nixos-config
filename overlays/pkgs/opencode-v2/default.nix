@@ -11,17 +11,17 @@
 # 哈希为 nix-prefetch-url 对 tarball 实测的内容哈希，并已与 npm 元数据
 # dist.integrity（sha512）交叉校验一致。
 let
-  version = "2.2.5";
+  version = "2.2.6";
 
   # 平台 → npm 平台包 CPU 后缀 + 实测 sha256（nix-prefetch-url 输出转 SRI）
   targets = {
     x86_64-linux = {
       cpu = "x64";
-      hash = "sha256-kmkO7gemgNPLdgygK6Q4eN6eqxtOXV366HlVGMU2KPQ=";
+      hash = "sha256-381p8dURrhDtYmdotB2EuBAMxKpkzstp2ji6einTNVE=";
     };
     aarch64-linux = {
       cpu = "arm64";
-      hash = "sha256-+MWoIHX+3ptbBE7WyKbROtgHp+YsrqHNCoeK3vSesFM=";
+      hash = "sha256-IjUuIAYw7GGkimW59cK2JzKK5QAmWNgcBn9nxftomJg=";
     };
   };
 
