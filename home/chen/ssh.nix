@@ -31,6 +31,20 @@
         User = "git";
         IdentityFile = "~/.ssh/amlogic_openlinux";
       };
+
+      # ── ChenAsahiLinux（aarch64 远程构建机，8 核 Apple Silicon）──
+      # armb 包装器（packages.nix）经此连接；ControlMaster 连接复用让
+      # rsync+ssh 的每次构建握手近乎零开销。
+      "asahi" = {
+        HostName = "192.168.2.35";
+        User = "chen";
+        IdentityFile = "~/.ssh/id_rsa";
+        IdentitiesOnly = true;
+        ServerAliveInterval = 30;
+        ControlMaster = "auto";
+        ControlPath = "/tmp/ssh-%r@%h:%p";
+        ControlPersist = "300";
+      };
     };
   };
 

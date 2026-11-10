@@ -158,6 +158,29 @@ in
   '';
 
   home.packages = lib.filter supportedOnCurrentSystem (with pkgs; [
+    # armb —— ChenAsahiLinux（asahi，aarch64 8核）远程构建包装器：
+    # rsync 增量同步当前源码树 + 远端执行构建命令 + 产物回传。
+    (writeShellScriptBin "armb" ''
+      set -euo pipefail
+      REMOTE=chen@192.168.2.35
+      DEST="armbuilds/$(basename "$PWD")"
+      SSH="ssh -o ControlMaster=auto -o ControlPath=/tmp/ssh-%r@%h:%p -o ControlPersist=300 -o BatchMode=yes"
+
+      sync() { $SSH "$REMOTE" "mkdir -p $DEST"; rsync -az --exclude='.git/' -e "$SSH" "$PWD/" "$REMOTE:$DEST/"; }
+
+      case "''${1:-}" in
+        ""|-h|--help)
+          echo '用法: armb <命令...> | sync | shell | pull <远端路径...>'
+          echo '  armb make -j8 modules   同步并远端构建'
+          echo '  armb pull vmlinux        回传产物'
+          exit 2 ;;
+        sync) sync ;;
+        shell) sync; exec $SSH -t "$REMOTE" "cd $DEST && exec bash -l" ;;
+        pull) shift; [ $# -gt 0 ] || { echo "armb pull: 缺少远端路径" >&2; exit 2; }
+              rsync -av -e "$SSH" "$REMOTE:$DEST/$1" . ;;
+        *) sync; exec $SSH "$REMOTE" "cd $DEST && $*" ;;
+      esac
+    '')
     # ── 浏览器 ────────────────────────────────────────────────
     firefox
     google-chrome
