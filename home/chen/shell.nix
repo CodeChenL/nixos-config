@@ -1,6 +1,22 @@
 { config, pkgs, lib, ... }:
 
 {
+  # 运行时密钥加载器（纯声明、不含秘密）：profileExtra / bashrcExtra /
+  # opencode-web launcher 三口 source 同一文件，加载逻辑只此一份。
+  # 密钥只从 secrets/ 运行时读取（不落 nix store），无文件则不设
+  # （空值变量会顶掉匿名回退）。
+  xdg.configFile."shell/secrets-env.sh".text = ''
+    if [ -s "$HOME/nixos-config/secrets/opencode/context7.key" ]; then
+      export CONTEXT7_API_KEY="$(cat "$HOME/nixos-config/secrets/opencode/context7.key")"
+    fi
+    if [ -s "$HOME/nixos-config/secrets/linkr/ip" ]; then
+      export Linkr_IP="$(cat "$HOME/nixos-config/secrets/linkr/ip")"
+    fi
+    if [ -s "$HOME/nixos-config/secrets/linkr/token" ]; then
+      export Linkr_TOKEN="$(cat "$HOME/nixos-config/secrets/linkr/token")"
+    fi
+  '';
+
   programs.bash = {
     enable = true;
     historyControl = [ "ignoredups" ];
@@ -14,15 +30,12 @@
     profileExtra = ''
       export LANGUAGE=en_US
       export LANG=en_US.UTF-8
-      # Context7 API key：运行时从 secrets 读取（不落 nix store；无文件则不设，
-      # 避免空值变量顶掉匿名回退）
-      if [ -s "$HOME/nixos-config/secrets/opencode/context7.key" ]; then
-        export CONTEXT7_API_KEY="$(cat "$HOME/nixos-config/secrets/opencode/context7.key")"
-      fi
+      [ -f "$HOME/.config/shell/secrets-env.sh" ] && . "$HOME/.config/shell/secrets-env.sh"
       export PATH="$PATH:$HOME/.cargo/bin:$HOME/.local/bin"
     '';
 
     bashrcExtra = ''
+      [ -f "$HOME/.config/shell/secrets-env.sh" ] && . "$HOME/.config/shell/secrets-env.sh"
       export PS1="[\u@\h \A]\n[\$? \w]\$ "
 
       _flash_require_path() {

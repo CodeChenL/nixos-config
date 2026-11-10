@@ -20,15 +20,17 @@ let
     fi
     ${pkgs.coreutils}/bin/chmod 0600 "$password_file"
 
-    # Context7 API key：供服务端 spawn 的工具/MCP 继承（运行时读 secrets，不落 store）
-    if [ -s "$HOME/nixos-config/secrets/opencode/context7.key" ]; then
-      export CONTEXT7_API_KEY="$(< "$HOME/nixos-config/secrets/opencode/context7.key")"
-    fi
+    # 运行时密钥注入：source 与 profile/bashrc 共用的加载器（逻辑单份定义于
+    # shell.nix 的 xdg.configFile "shell/secrets-env.sh"），供服务端 spawn 的
+    # 工具/MCP/子代理继承。launcher 带 set -eu，用 && 守卫防文件缺席。
+    [ -f "$HOME/.config/shell/secrets-env.sh" ] && . "$HOME/.config/shell/secrets-env.sh"
 
     # service 模式（--service）的密码权威通道是 ~/.config/opencode/service.json 的
     # password 键；OPENCODE_PASSWORD / OPENCODE_SERVER_PASSWORD 在该模式下均被忽略
-    # （2026-11-05 隔离 XDG 实测）。启动前把 web-password 同步进去：只写 password
-    # 键（hostname/port 走下方 flag，实测生效），且不走 `opencode service set`
+    # （2026-11-05 隔离 XDG 实测）。启动前同步两项：password（来自 web-password 文件）
+    # 与 remote=true（2026-11-06 声明化：OpenTunnel 远程暴露常开，服务重启即恢复；
+    # 临时 `service set remote false` 会被下次重启覆盖，要永久关改这里）。
+    # 只写这两个键（hostname/port 走下方 flag，实测生效），且不走 `opencode service set`
     # （避免密码进 argv，也避免其附带的停服务副作用）。
     ${pkgs.python3}/bin/python3 - "$password_file" <<'PY'
 import json, os, sys
@@ -42,6 +44,7 @@ if os.path.exists(path):
     except Exception:
         cfg = {}
 cfg['password'] = pw
+cfg['remote'] = True
 tmp = path + '.tmp'
 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, 'w') as f:
