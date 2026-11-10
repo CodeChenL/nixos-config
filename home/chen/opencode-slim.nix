@@ -1,9 +1,5 @@
 let
   model = id: variant: { inherit id variant; };
-  # MiMo 当前目录不暴露变体；固定 #high 会在 fallback 重试前触发
-  # VariantUnavailableError，导致切换成功后停住。使用模型默认档位。
-  # 2.6 Pro 接替 k3.1-pro 的中段强兜底槽位（MiniMax-M3.1-Flash 收尾）。
-  mimo = "xiaomi-token-plan-cn/mimo-v2.6-pro";
   k31 = model "kimi-code-plan-cn/k3.1-pro-highspeed" "max";
   # 家族首发模型（preset 按首发模型分）：
   #   opus55      = Claude Opus 5.5（变体均自适应 thinking，无独立 think 档；
@@ -16,18 +12,20 @@ let
   astraFastHead = model "openai/gpt-6-astra-fast" "xhigh";
   solHead = model "openai/gpt-6.1-sol" "xhigh";
   solFastHead = model "openai/gpt-6.1-sol-fast" "xhigh";
+  # 执行层（fixer/observer）跨家兜底 Sol 槽：2026-11-06 由 6.1 Sol 换为 5.6 Sol
+  # （oracle/designer 的 Sol 槽位保持 6.1）。
+  solExec = model "openai/gpt-5.6-sol" "xhigh";
+  solExecFast = model "openai/gpt-5.6-sol-fast" "xhigh";
   # 检索链快档。
   lunaFast = model "openai/gpt-6-luna-fast" "xhigh";
   # 家族无关兜底（各链尾部统一，换首发不产生重复项）。
   rest = [
-    mimo
     (model "deepseek/deepseek-flash" "max")
     "minimax-cn-coding-plan/MiniMax-M3.1-Flash"
   ];
   restSearch = [
     (model "deepseek/deepseek-flash" "max")
     lunaFast
-    mimo
     "minimax-cn-coding-plan/MiniMax-M3.1-Flash"
   ];
 
@@ -38,7 +36,8 @@ let
   # designer/fixer/observer 要的是快与视觉（k3.1 系含图像输入），统一
   # k3.1-pro-highspeed 首发、家族 head 不进 fixer/observer。designer 的家族
   # head 上到第 2 首发位（设计判断受益强模型）；fixer/observer 第 2 位固定
-  # Sol 跨家兜底（kimi 失败先落 Sol，再走统一尾巴）。fast 套内所有 gpt 系
+  # Sol 跨家兜底（2026-11-06 起执行层为 GPT-5.6 Sol，oracle/designer 仍 6.1；
+  # kimi 失败先落 Sol，再走统一尾巴）。fast 套内所有 gpt 系
   # 模型（家族 head 与 Sol 兜底）一律走 -fast 通道。opus55：fixer/
   # observer 跟随家族套的 k31→gpt 次序（Opus 首发、Sol 第 3 位），designer 的
   # Opus 占家族套的第 2 首发位（k31 首发、Sol 第 3 位）。
@@ -52,19 +51,19 @@ let
     fixer = [ k31 gpt2 ] ++ rest;
     observer = [ k31 gpt2 ] ++ rest;
   };
-  mkFamilyAll = head: {
+  mkFamilyAll = head: gpt2: {
     explorer = [ head ] ++ restSearch;
     oracle = [ head k31 ] ++ rest;
     designer = [ k31 head solHead ] ++ rest;
-    fixer = [ head k31 solHead ] ++ rest;
-    observer = [ head k31 solHead ] ++ rest;
+    fixer = [ head k31 gpt2 ] ++ rest;
+    observer = [ head k31 gpt2 ] ++ rest;
   };
   lineups = {
-    opus55 = mkFamilyAll claude;
-    astra = mkFamily astraHead solHead;
-    astra-fast = mkFamily astraFastHead solFastHead;
-    sol = mkFamily solHead solHead;
-    sol-fast = mkFamily solFastHead solFastHead;
+    opus55 = mkFamilyAll claude solExec;
+    astra = mkFamily astraHead solExec;
+    astra-fast = mkFamily astraFastHead solExecFast;
+    sol = mkFamily solHead solExec;
+    sol-fast = mkFamily solFastHead solExecFast;
   };
   mkPreset = lineup: {
     agents = builtins.mapAttrs (_: chain: { model = chain; }) lineup;
