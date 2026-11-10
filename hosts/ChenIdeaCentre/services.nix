@@ -67,6 +67,17 @@
     };
   };
 
+  # 模块的 capSysAdmin 只授 cap_sys_admin+p（无 inheritable 位），文件能力不跨
+  # exec 传递，sunshine 的 ambient 提权（需同时在 permitted∩inheritable）必败
+  # ——日志表现：编码器探测 "Failed to gain CAP_SYS_ADMIN"，nvenc/vulkan/vaapi/
+  # software 全灭，终局 "Fatal: Unable to find display or encoder"。覆盖能力位
+  # 补齐 inheritable/effective，让 ambient 提权链走通（LizardByte/Sunshine#5170）。
+  # 注意：此链只保首启；tray restart 的 execv(/proc/self/exe) re-exec 会在
+  # drop 清空 P/E 后失权（2026-11-10 实证）。不点 tray restart 即无碍；
+  # 若需抗 restart，见 /tmp/opencode/sunshine-setcap-rollback-20261110.patch
+  # （setcap 真身方案，已按需求回退）。
+  security.wrappers.sunshine.capabilities = pkgs.lib.mkForce "cap_setpcap,cap_sys_admin+eip";
+
   # ── RustDesk（远程桌面服务守护进程）─────────────────────────────────
   systemd.services.rustdesk = {
     description = "RustDesk Service";
