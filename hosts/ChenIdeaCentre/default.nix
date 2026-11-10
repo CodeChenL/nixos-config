@@ -69,6 +69,9 @@
 
   # Host udev policies must be installed by NixOS rather than Home Manager.
   services.udev.packages = [
+    # Radxa Linkr 调试器（WebHID 通道）：2026-11-10 复核确认此前未加载，
+    # 仅 home.packages 有 CLI 不产生 udev 规则，须在此显式装入。
+    pkgs.radxa-linkr-debuggerctl
     (pkgs.writeTextDir "lib/udev/rules.d/70-codex-micro.rules"
       (builtins.readFile "${inputs.codex-desktop-linux}/linux-features/codex-micro/resources/70-codex-micro.rules"))
     (pkgs.writeTextDir "lib/udev/rules.d/71-webhid.rules" ''

@@ -21,6 +21,10 @@ let
 
   radxaLinkrDebuggerCtl = prev.callPackage "${radxaLinkrDebuggerSrc}/nix/package.nix" { };
 
+  linkrNowSkill = prev.callPackage ./pkgs/linkr-now-skill { };
+
+  linkrSkills = prev.callPackage ./pkgs/linkr-skills { };
+
   konnect =
     if prev.stdenv.hostPlatform.system == "x86_64-linux"
     then import ./pkgs/konnect { inherit inputs final prev; }
@@ -58,6 +62,20 @@ let
       ln -s "$packaged_skill" "$out/radxa-linkr-debugger"
     else
       echo "error: packaged radxa-linkr-debugger skill not found at $packaged_skill" >&2
+      exit 1
+    fi
+    packaged_linkr="${linkrNowSkill}/share/linkr-now-skill/skills/linkr-now-skill"
+    if [ -e "$packaged_linkr" ]; then
+      ln -s "$packaged_linkr" "$out/linkr-now-skill"
+    else
+      echo "error: packaged linkr-now-skill not found at $packaged_linkr" >&2
+      exit 1
+    fi
+    packaged_control="${linkrSkills}/share/linkr-skills/skills/linkr-skills"
+    if [ -e "$packaged_control" ]; then
+      ln -s "$packaged_control" "$out/linkr-skills"
+    else
+      echo "error: packaged linkr-skills not found at $packaged_control" >&2
       exit 1
     fi
     ${final.lib.optionalString (konnect != null) ''
@@ -243,6 +261,8 @@ in
   radxa-linkr-debuggerctl = radxaLinkrDebuggerCtl;
   rustty = inputs.rustty.packages.${prev.stdenv.hostPlatform.system}.rustty;
   sub2api = import ./pkgs/sub2api { inherit inputs final prev; };
+  linkr-now-skill = linkrNowSkill;
+  linkr-skills = linkrSkills;
   kiro-rs = import ./pkgs/kiro-rs { inherit inputs final prev; };
   mixed-proxy-rs = import ./pkgs/mixed-proxy-rs { inherit inputs final prev; };
   opencode-mem = import ./pkgs/opencode-mem { inherit inputs final prev; };

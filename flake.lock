@@ -453,11 +453,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1793287260,
-        "narHash": "sha256-pGbnFRmqDx+3zJLL3U8F8C9YUGp7C+u4l1HbsSu6kSo=",
+        "lastModified": 1794221519,
+        "narHash": "sha256-rPhgZTFKvxwPq3qWIxaKSp3Tp2by8MncYtht63rAykU=",
         "owner": "xzl01",
         "repo": "agent-debugboard",
-        "rev": "c6143313f0b9e641f4d747091a3895d72cc3391b",
+        "rev": "e86278913dc9e8969daa8069dc2bb72ab47469e7",
         "type": "github"
       },
       "original": {

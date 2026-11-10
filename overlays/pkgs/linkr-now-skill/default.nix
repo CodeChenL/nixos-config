@@ -1,8 +1,7 @@
-# Linkr.now 设备发现/监控 skill（原生 linkr-now 可执行文件随 zip 内置）。
-# 上游按平台发布 skill 整包（SKILL.md/VERSION/scripts/bin/），此处按 hostPlatform
-# 选 linux-{amd64,arm64} zip 整包安装，替代手动克隆的 ~/.claude/skills/ipkvm
-# （2026-11-10；旧目录 origin: dev.linkr.guru/skyli/ipkvm）。
-# 注意：新 skill 只有发现/监控/固件对比，无键鼠 HID 控制（旧 ipkvm 有）。
+# Linkr.now 多设备管理 skill（发现/监控/识别/固件对比，原生 linkr-now 可执行
+# 文件随 zip 内置）。上游按平台发布 skill 整包（SKILL.md/VERSION/scripts/bin/），
+# 此处按 hostPlatform 选 linux-{amd64,arm64} zip 整包安装。
+# 输入输出控制（截图/键鼠/文本）见 linkr-skills（ipkvm 后继）。
 { stdenvNoCC, fetchzip }:
 let
   version = "0.1.0";
@@ -27,7 +26,7 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     mkdir -p "$out/share/linkr-now-skill/skills/linkr-now-skill"
     cp -r . "$out/share/linkr-now-skill/skills/linkr-now-skill/"
-    chmod +x "$out/share/linkr-now-skill/skills/linkr-now-skill/bin/"*
+    chmod -R +x "$out/share/linkr-now-skill/skills/linkr-now-skill/bin"
     runHook postInstall
   '';
 }
