@@ -1,25 +1,32 @@
 { final, prev, ... }:
 
 let
-  version = "3.0.7";
+  # 3.0.10 = commit 39e783d07509（2026-11-23，上游未打 tag，沿用"版本=commit"惯例；
+  # 含 fallback credit-exhaustion 容错切换、tui sidebar 修复、multiplexer 特性）。
+  version = "3.0.10";
   bun = final.unstable.bun;
   # 宿主（opencode-v2）编译期 catalog：github.com/anomalyco/opencode 的
   # package.json → workspaces.catalog。@opentui/* 与 solid-js 由 TUI 宿主与插件
   # 共享进程全局状态（OPENTUI_* 环境变量注册表），必须与宿主内嵌版本完全一致，
   # 否则 TUI 插件加载时报 "already registered with different configuration"。
-  # 当前对应 opencode-v2 2.2.6（catalog @opentui 0.8.1）；升级 opencode-v2 版本时同步更新这三个值。
+  # 当前对应 opencode-v2 2.3.2 tag 的 catalog（@opentui 0.8.4）；升级
+  # opencode-v2 版本时须按对应 tag 的 package.json 同步更新这三个值。
   hostCatalog = {
-    "@opentui/core" = "0.8.1";
-    "@opentui/solid" = "0.8.1";
+    "@opentui/core" = "0.8.4";
+    "@opentui/solid" = "0.8.4";
     "solid-js" = "1.9.17";
   };
   src = prev.fetchzip {
-    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/89b5a7438f290680cf9e4f9d037b93c6ff2d6c30";
+    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/39e783d07509";
     extension = "tar.gz";
-    hash = "sha256-0EuxI99ldDkqjx4XybIJgprrhGDoXFG3eoArSawn/U0=";
+    hash = "sha256-u2vIBq5iujGx7D8JNuh2xWHEo9hA1GuTkDDqD3FD8R8=";
   };
-  # PR #1415（v2 retry-hook fallback + review 修正）已合入上游 3.0.3，不再打补丁。
-  patches = [ ];
+  # OpenCode v2's session inbox admits ONE queued entry per turn boundary, so
+  # each queued internal initiator (task_report updates, terminal notices) costs
+  # its own model turn / cached-prefix reread. Coalesce them per session at
+  # submission: while the parent is busy they accumulate and flush as one
+  # combined wake after idle — one entry, one model request per batch.
+  patches = [ ./internal-initiator-coalescing.patch ];
   nodeModules = prev.stdenvNoCC.mkDerivation {
     pname = "oh-my-opencode-slim-deps";
     inherit version src;
@@ -38,7 +45,7 @@ let
     '';
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-ToxxxZQEZ3BfSqvli/hC/xoGIKwQkEb4Bcb2gGj4qC0=";
+    outputHash = "sha256-TjIX01IZyvGNhs/vwjhmZfLFHTXjDit+HX7/mcQ2i+w=";
   };
   package = prev.stdenvNoCC.mkDerivation {
     pname = "oh-my-opencode-slim";
@@ -68,7 +75,8 @@ let
       # RendererContext）。但 npm 安装的插件（node_modules ESM）不走该重写：插件自带的
       # @opentui/solid 实例拿不到宿主渲染上下文，侧栏渲染时报 "No renderer found"，
       # 只弹一次 toast 后静默空白（表现为「加载不报错、界面不显示」）。
-      # 这里把产物里的裸导入改写为宿主虚拟模块 id（闭包内共 4 处；3.0.6 起
+      # 这里把产物里的裸导入改写为宿主虚拟模块 id（3.0.9 起闭包内 3 处：
+      # @opentui/solid 的双导入已合并为单处）；3.0.6 起
       # --splitting 将其拆入 chunks，故从 tui2.js 追踪相对导入闭包逐文件改写），
       # 宿主大版本升级导致虚拟模块机制变化时需同步调整；tui.js 是 v1 入口、
       # index.js/server 是 v2 服务端入口，均不走虚拟模块，必须保持裸导入。
@@ -103,7 +111,7 @@ let
         }
       };
       rewrite("@opentui/core", "opentui:runtime-module:%40opentui%2Fcore", 1);
-      rewrite("@opentui/solid", "opentui:runtime-module:%40opentui%2Fsolid", 2);
+      rewrite("@opentui/solid", "opentui:runtime-module:%40opentui%2Fsolid", 1);
       rewrite("solid-js", "opentui:runtime-module:solid-js", 1);
       for (const file of closure) {
         const code = fs.readFileSync(file, "utf8");
@@ -125,6 +133,7 @@ let
       runHook preCheck
       bun test src/hooks/foreground-fallback/index.test.ts
       bun test src/index.test.ts -t "host"
+      bun test src/v2/client-shim.test.ts
       bun test src/config/schema.test.ts src/config/model-resolution.test.ts src/agents/index.test.ts src/utils/background-task-concurrency.test.ts
       node --check dist/index.js
       node --check dist/server/index.js

@@ -11,17 +11,19 @@
 # 哈希为 nix-prefetch-url 对 tarball 实测的内容哈希，并已与 npm 元数据
 # dist.integrity（sha512）交叉校验一致。
 let
-  version = "2.2.6";
+  version = "2.3.2";
 
   # 平台 → npm 平台包 CPU 后缀 + 实测 sha256（nix-prefetch-url 输出转 SRI）
   targets = {
     x86_64-linux = {
       cpu = "x64";
-      hash = "sha256-381p8dURrhDtYmdotB2EuBAMxKpkzstp2ji6einTNVE=";
+      hash = "sha256-hFRo41qlorV0lFoLlmdeZMYE9Sec7ZqnJFBo2MC29rs=";
     };
     aarch64-linux = {
       cpu = "arm64";
-      hash = "sha256-IjUuIAYw7GGkimW59cK2JzKK5QAmWNgcBn9nxftomJg=";
+      # 2026-11-17 复核：sha512 与 npm 元数据 dist.integrity 一致，DoH 与本地
+      # DNS 两条独立路由字节相同。旧值 Buf2AobQ… 为此前误标的镜像重打包值。
+      hash = "sha256-kak3Ep79ro64wMUBiuUz+fNRF/Jv/ZpNH3pfnaHmkwY=";
     };
   };
 
@@ -34,13 +36,8 @@ prev.stdenvNoCC.mkDerivation {
   inherit version;
 
   src = prev.fetchurl {
-    # 两源 tarball 字节一致（已用 npm dist.integrity sha512 交叉校验），
-    # hash 锁定内容与来源无关。本网络下 registry.npmjs.org 正文传输停滞，
-    # 故华为云 npm 镜像优先、官方源兜底。
-    urls = [
-      "https://repo.huaweicloud.com/repository/npm/@opencode/cli-linux-${target.cpu}/-/cli-linux-${target.cpu}-${version}.tgz"
-      "https://registry.npmjs.org/@opencode/cli-linux-${target.cpu}/-/cli-linux-${target.cpu}-${version}.tgz"
-    ];
+    # 2.3.0 起华为镜像与官方 tgz 字节不一致（不同构建），固定官方源。
+    url = "https://registry.npmjs.org/@opencode/cli-linux-${target.cpu}/-/cli-linux-${target.cpu}-${version}.tgz";
     inherit (target) hash;
   };
 

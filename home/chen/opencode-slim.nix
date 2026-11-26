@@ -77,7 +77,9 @@ let
   };
 in
 {
-  "$schema" = "https://unpkg.com/oh-my-opencode-slim@3.0.6/oh-my-opencode-slim.schema.json";
+  # $schema URL 钉 npm 最新发布版 3.0.8（unpkg 只有 npm 发布版；3.0.10 = commit
+  # 39e783d 未发 npm，无对应 schema 可指）。仅作编辑器校验提示，不影响加载。
+  "$schema" = "https://unpkg.com/oh-my-opencode-slim@3.0.8/oh-my-opencode-slim.schema.json";
   autoUpdate = false;
   setDefaultAgent = true;
   # Preserve the main session's selected model; keep the array as its fallback chain.
@@ -88,7 +90,7 @@ in
   # 五套阵容按首发模型分；默认 = astra。按需分配：oracle 家族 head 首发，
   # designer/fixer/observer 降档 k3.1-pro-highspeed 首发（designer 第 2 位家族
   # head，fixer/observer 第 2 位 Sol 兜底），explorer 检索链首发；
-  # astra-fast/sol-fast 为 -fast 通道变种。切换：
+  # astra-fast/sol-fast 为 -ultrafast 通道变种。切换：
   # /preset opus55|astra|astra-fast|sol|sol-fast（当前会话即时生效，只影响
   # 子代理推理设置）或 OH_MY_OPENCODE_SLIM_PRESET=<name>；改这里的 preset
   # 值则影响之后的新会话。
@@ -103,20 +105,18 @@ in
 
   fallback = {
     enabled = true;
-    maxRetries = 1;
-    initialRetryDelayMs = 0;
-    retryDelayMs = 500;
-    continuationPolicy = "stick-to-fallback";
+    # ECONNRESET 多为网络瞬断：多试几次、退避长一些，别 0.5s 就弃主投弱
+    # （2026-11-14：用户反馈"重试时间很短、老是被 fallback"）。
+    # 2026-11-23：slim 3.0.10 退役 continuationPolicy / initialRetryDelayMs
+    # （v2 原生续跑语义接管；初试延迟不再单独可调），按上游要求移除两键。
+    maxRetries = 5;
+    retryDelayMs = 10000;
   };
   backgroundJobs = {
-    strategy = "checkpoint-compatible";
-    # 并发不设上限：defaultConcurrency 默认 0 = 不设默认上限（写死的 4 已撤）。
-    # maxSessionsPerAgent=10（schema 上限；默认 2，保留池，非并发上限）。
-    # wallClockTimeoutMs 同样不设（默认 0 = 无硬时限）。
-    # maxRetainedSnapshots / abortGraceMs 在 3.0.6 已移除（写入仅报
-    # removed-key 警告并被忽略），不再声明。
-    maxSessionsPerAgent = 10;
-    stopConfirmationMs = 10000;
+    # OpenCode 2.3 / slim 3.0.8 使用宿主原生子代理生命周期。strategy、
+    # maxSessionsPerAgent、stopConfirmationMs 等均属 V1 managed-only，
+    # 在 V2 会拒绝加载整个插件，继而导致 orchestrator 未注册。
+    mode = "native";
   };
 
   agents = {

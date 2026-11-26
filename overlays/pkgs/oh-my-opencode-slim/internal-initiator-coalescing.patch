@@ -1,0 +1,246 @@
+--- a/src/v2/client-shim.ts
++++ b/src/v2/client-shim.ts
+@@ -20,6 +20,7 @@
+ import {
+   INTERNAL_INITIATOR_METADATA_KEY,
+   isInternalInitiatorPart,
++  SLIM_INTERNAL_INITIATOR_MARKER,
+ } from '../utils/internal-initiator';
+ import { log } from '../utils/logger';
+ import { withTimeout } from '../utils/session';
+@@ -397,6 +398,128 @@
+   // Null-safe: reduced hosts may load the factory without a session domain;
+   // every method then degrades honestly instead of crashing construction.
+   const s = (ctx.session ?? {}) as V2Context['session'];
++  type PendingInternalBatch = {
++    revision: number;
++    items: Array<{ text: string; metadata?: Record<string, unknown> }>;
++    worker?: Promise<void>;
++  };
++  const pendingInternalBatches = new Map<string, PendingInternalBatch>();
++  // Hang guard for `s.wait` only; ordinary busy windows of any length keep
++  // accumulating. On expiry the batch flushes like an idle transition.
++  const INTERNAL_BATCH_MAX_HOLD_MS = 10 * 60 * 1000;
++
++  /**
++   * Coalesce queued internal initiators into one submission per idle
++   * transition.
++   *
++   * The host inbox admits ONE queued entry per turn boundary, so submitting
++   * each notification separately makes every report its own model turn and
++   * rereads the whole cached prefix once per report. Instead accumulate
++   * reports per session while the parent is busy and submit a single
++   * combined `session.synthetic` wake once the session is idle: one entry,
++   * one wake, one model request for the whole batch. Reports submitted after
++   * the flush starts the next request form the next generation. Steer-style
++   * continuations and non-internal bodies never take this route.
++   */
++  const coalescedInternalSubmit = (input: {
++    sessionID: string;
++    text: string;
++    metadata?: Record<string, unknown>;
++  }): Promise<unknown> => {
++    const synthetic = s.synthetic;
++    const wait = s.wait;
++    if (!synthetic || !wait) {
++      return Promise.reject(
++        new Error('[v2] internal wake coalescing capabilities unavailable'),
++      );
++    }
++
++    let batch = pendingInternalBatches.get(input.sessionID);
++    if (!batch) {
++      batch = { revision: 0, items: [] };
++      pendingInternalBatches.set(input.sessionID, batch);
++    }
++    batch.revision += 1;
++    batch.items.push({
++      text: input.text,
++      ...(input.metadata ? { metadata: input.metadata } : {}),
++    });
++
++    if (!batch.worker) {
++      batch.worker = (async () => {
++        try {
++          for (;;) {
++            const revision = batch!.revision;
++            let timer: ReturnType<typeof setTimeout> | undefined;
++            const hangGuard = new Promise<void>((resolve) => {
++              timer = setTimeout(resolve, INTERNAL_BATCH_MAX_HOLD_MS);
++            });
++            try {
++              await Promise.race([
++                wait({ sessionID: input.sessionID }),
++                hangGuard,
++              ]);
++            } catch (error) {
++              log('[v2][shim] internal batch idle wait failed; flushing batch', {
++                id: input.sessionID,
++                error: error instanceof Error ? error.message : String(error),
++              });
++            } finally {
++              if (timer !== undefined) clearTimeout(timer);
++            }
++            // Let notifications submitted in the same host event batch join
++            // before deciding that this generation is stable.
++            await Promise.resolve();
++            if (batch!.revision === revision) break;
++          }
++
++          if (pendingInternalBatches.get(input.sessionID) === batch) {
++            pendingInternalBatches.delete(input.sessionID);
++          }
++          if (batch!.items.length === 0) return;
++
++          const metadata: Record<string, unknown> = {};
++          const bodies: string[] = [];
++          const markerSuffix = `\n${SLIM_INTERNAL_INITIATOR_MARKER}`;
++          for (const item of batch!.items) {
++            Object.assign(metadata, item.metadata ?? {});
++            bodies.push(
++              item.text.endsWith(markerSuffix)
++                ? item.text.slice(0, -markerSuffix.length)
++                : item.text,
++            );
++          }
++          metadata[INTERNAL_INITIATOR_METADATA_KEY] = true;
++
++          const wakeMessageID = createInternalSyntheticMessageID();
++          recordInternalAdmission(input.sessionID, wakeMessageID);
++          await synthetic({
++            sessionID: input.sessionID,
++            id: wakeMessageID,
++            text: bodies.join('\n\n') + markerSuffix,
++            description: 'oh-my-opencode-slim coalesced internal batch',
++            metadata,
++            delivery: 'queue',
++            resume: true,
++          });
++        } catch (error) {
++          log('[v2][shim] coalesced internal batch submission failed', {
++            id: input.sessionID,
++            error: error instanceof Error ? error.message : String(error),
++          });
++        } finally {
++          if (pendingInternalBatches.get(input.sessionID) === batch) {
++            pendingInternalBatches.delete(input.sessionID);
++          }
++        }
++      })();
++    }
++
++    // Accepted into the batch; the host submission happens at flush. The
++    // tool contract already reports acceptance as "processing is not
++    // confirmed", so callers unblock without waiting out the busy window.
++    return Promise.resolve({});
++  };
+   const permission = ctx.permission;
+   const client = {
+     session: {
+@@ -663,6 +786,21 @@
+           );
+         }
+         if (internalViaSynthetic) {
++          // Queued internal initiators (native task reports, terminal
++          // notifications) use coalesced submissions. The host inbox admits
++          // one queued entry per turn boundary, so per-message submissions
++          // cost one cached-prefix reread each; while the parent is busy all
++          // of them accumulate and flush as one wake after idle. Explicit
++          // `resume:false` senders join the same batch: their reports are
++          // exactly the stream being merged. Steer-style continuations
++          // (interview/fallback) keep their one-call semantics.
++          if (delivery === 'queue' && typeof s.wait === 'function') {
++            return coalescedInternalSubmit({
++              sessionID: sessionIDOf(args),
++              text: textFromBody(args),
++              ...(metadata ? { metadata } : {}),
++            });
++          }
+           // Client-chosen message id: v2 `Session.synthetic` honors
+           // `input.id` and preserves it on the LLM context message, so the
+           // admission can be recorded BEFORE the context event carries it —
+--- a/src/v2/client-shim.test.ts
++++ b/src/v2/client-shim.test.ts
+@@ -643,6 +643,82 @@
+     });
+   });
+ 
++  test('queued internal initiators coalesce into one submission after the parent becomes idle', async () => {
++    // The host inbox admits one queued entry per turn boundary, so the
++    // batch must hold every queued internal initiator and submit exactly
++    // one combined wake — task-report shaped `resume:false` senders
++    // included. Steer continuations are covered by their own tests.
++    let releaseIdle!: () => void;
++    const idle = new Promise<void>((resolve) => {
++      releaseIdle = resolve;
++    });
++    const calls: Array<Record<string, unknown>> = [];
++    let waits = 0;
++    const input = buildPluginInput(
++      makeCtx({
++        wait: async () => {
++          waits += 1;
++          await idle;
++        },
++        synthetic: async (i: unknown) => {
++          calls.push(i as Record<string, unknown>);
++          return {};
++        },
++      } as never),
++    );
++    const promptAsync = (
++      input.client as {
++        session: { promptAsync: (a: unknown) => Promise<unknown> };
++      }
++    ).session.promptAsync;
++    const report = (taskID: string) =>
++      promptAsync({
++        path: { id: 'ses_parent' },
++        body: {
++          agent: 'orchestrator',
++          parts: [
++            createInternalAgentTextPart(`task ${taskID} completed`, {
++              [`trace-${taskID}`]: true,
++            }),
++          ],
++        },
++        delivery: 'queue',
++        resume: false,
++      });
++
++    await Promise.all([report('ses_a'), report('ses_b'), report('ses_c')]);
++    // Accepted into the in-memory batch: nothing submitted per message.
++    expect(calls).toHaveLength(0);
++    expect(waits).toBe(1);
++
++    releaseIdle();
++    for (let i = 0; i < 10 && calls.length < 1; i++) {
++      await new Promise((resolve) => setTimeout(resolve, 0));
++    }
++
++    expect(calls).toHaveLength(1);
++    const call = calls[0];
++    expect(call).toMatchObject({
++      sessionID: 'ses_parent',
++      delivery: 'queue',
++      resume: true,
++      description: 'oh-my-opencode-slim coalesced internal batch',
++    });
++    const text = String(call.text);
++    for (const id of ['ses_a', 'ses_b', 'ses_c']) {
++      expect(text).toContain(`task ${id} completed`);
++    }
++    expect(text.match(/SLIM_INTERNAL_INITIATOR/g)).toHaveLength(1);
++    const metadata = call.metadata as Record<string, unknown>;
++    // Part-level metadata is dropped before the shim sees it (upstream
++    // "forwards the internal marker without unrelated metadata" contract),
++    // so the merged wake carries exactly the flag and never resurrects the
++    // per-item trace keys the parts carried.
++    expect(metadata).toEqual({
++      'oh-my-opencode-slim.internalInitiator': true,
++    });
++  });
++
+   test("lifecycle continuation with modelSelection:'inherit' inherits the persisted host selection", async () => {
+     // #1079: a lifecycle pin (with or without variant) is a snapshot.
+     // By delivery time the host may already be on another model/variant;
