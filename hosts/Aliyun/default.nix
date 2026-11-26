@@ -11,13 +11,18 @@ in
     ./hardware-configuration.nix
     ./kiro-rs.nix
     ./https.nix
-    ./mixed-proxy.nix
-    ./vless.nix
+    # 双代理已于 2026-11-18 停用（mixed-proxy 8443 与 vless 8444 全撤），
+    # 文件保留待日后重新挂载；nginx 分流已同步清理。
+    # ./mixed-proxy.nix
+    # ./vless.nix
     ../ChenIdeaCentre/sub2api.nix
   ];
 
   networking.hostName = "ChenAliyun";
   networking.useDHCP = true;
+  # chen 可作为部署通道（trusted-user 允许导入未签名的本地构建产物，
+  # 否则 nixos-rebuild --target-host chen@… 报 lacks a signature）。
+  nix.settings.trusted-users = [ "chen" ];
   # Aliyun 不导入 ../common.nix，故在此单独声明：防火墙禁用，所有接口全部放行。
   # 注意：公网暴露仅限于阿里云安全组层面，请妥善维护安全组规则。
   networking.firewall.enable = false;

@@ -11,7 +11,6 @@ let
 
   # 443 SNI 分流（nginx stream ssl_preread）：复用 web 端口，降低仅按端口识别的特征。
   # 未使用 ECH 时 ClientHello SNI 仍是明文，不提供抗 SNI 阻断；web 服务移到回环。
-  proxySni = "p.nenorei.cn";
   webPort = 9443;
 
   zoneStore = pkgs.writeTextDir "${dnsZone}.zone" ''
@@ -141,20 +140,15 @@ in
 
     # 443 上按 SNI 分流（仅 TLS 入口：无 SNI 的明文流量落入 web 后端即被 TLS 拒绝）：
     #   api.nenorei.cn（默认） → nginx web，回环 ${toString webPort}
-    #   ${proxySni}          → mixed-proxy TLS HTTPS 代理（8443，仍公开监听，兼作 fallback）
-    #   www.apple.com        → xray VLESS+Reality（8444，伪装 SNI 原样透传）
-    # 8443/8444 旧入口保留为备用端点；UDP（游戏）仍走 8443 的 SOCKS5 UDP ASSOCIATE。
+    # 2026-11-18：mixed-proxy（p.nenorei.cn/8443）与 vless（www.apple.com/8444）
+    # 两个代理入口全撤，SNI 分流收敛为 web 单后端。
     streamConfig = ''
       map $ssl_preread_server_name $tlsBackend {
         api.${acmeDomain}  web;
-        ${proxySni}        proxy;
-        www.apple.com      vless;
         default            web;
       }
 
       upstream web   { server 127.0.0.1:${toString webPort}; }
-      upstream proxy { server 127.0.0.1:8443; }
-      upstream vless { server 127.0.0.1:8444; }
 
       server {
         listen 0.0.0.0:443;
