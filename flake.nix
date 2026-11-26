@@ -47,6 +47,16 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # HEX 本地优先语音听写（Rust）。自带 homeManagerModules，
+    # 供桌面主机（ChenIdeaCentre / ChenXiaomiElish）声明式启用。
+    # 上游按 nixos-unstable 构建：依赖链（oxc 0.156）要求 rustc ≥ 1.97，
+    # 稳定 26.05 冻结在 1.95 会编译失败，故与 llm-agents 同走 unstable。
+    hex = {
+      url = "github:anomalyco/hex";
+      inputs.nixpkgs.follows = "nixpkgs-unstable";
+      inputs.home-manager.follows = "home-manager";
+    };
+
     # OpenCode's provider/model metadata source. Codex catalogs project the
     # locked TOML entries from this input into Codex's model-info JSON shape.
     models-dev = {
