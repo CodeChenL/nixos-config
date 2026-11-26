@@ -111,7 +111,18 @@ in
     ./packages-cli.nix
     ./codex
     inputs.codex-desktop-linux.homeManagerModules.default
+    inputs.hex.homeManagerModules.hex
   ];
+
+  # ── HEX 本地语音听写（桌面主机：ChenIdeaCentre / ChenXiaomiElish）──
+  # 只声明启动与模型安装；热键/模型/语言不在此钉死，
+  # 保留 Hex 窗口内改的值（模块只覆盖显式声明的键）。
+  # hex-model 服务等 network-online 后自动下载转写模型，switch 不等下载。
+  programs.hex = {
+    enable = true;
+    autostart = true;
+    installModel = true;
+  };
 
   # ── Codex Desktop（仅桌面主机；codex-desktop-linux 仅提供 x86_64 构建）──
   programs.codexDesktopLinux = lib.mkIf codexDesktopEnabled {
