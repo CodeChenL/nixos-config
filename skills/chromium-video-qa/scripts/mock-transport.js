@@ -65,6 +65,8 @@ function observation(session, phase) {
 
 if (tool === 'driver') {
   if (args[0].endsWith('/drive-video-qa.js')) {
+    fs.writeFileSync(path.join(state, 'driver-screenshots'),
+        String(process.env.QA_SCREENSHOTS));
     for (let attempt = 0; attempt < 100 && !fs.existsSync(path.join(state, 'monitor-sampled')); attempt++)
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
     fs.writeFileSync(path.join(state, 'driver-ran'), 'yes');

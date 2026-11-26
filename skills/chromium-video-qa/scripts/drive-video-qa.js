@@ -3,6 +3,10 @@
 const fs = require('node:fs');
 const { chromium } = require('./playwright-loader');
 const {readIdentity, ownedEndpoint, ownedPage} = require('./browser-ownership');
+const {
+  effectivePresentedFrames,
+  validatePlayback,
+} = require('./playback-validation');
 
 const [prefix, expectedMode] = process.argv.slice(2);
 if (!prefix || !['full', 'seek'].includes(expectedMode)) {
@@ -34,54 +38,40 @@ const screenshots = process.env.QA_SCREENSHOTS !== '0';
 
     await page.waitForFunction(
         () => window.qa && window.qa.state !== 'loading',
-        undefined, {timeout: Math.min(timeoutMs, 15000)});
+        undefined, {polling: 1000, timeout: Math.min(timeoutMs, 15000)});
 
     const firstState = await page.evaluate(() => window.qa.state);
     if (firstState === 'playing') {
       await page.waitForFunction(
           (states) => states.includes(window.qa.state) ||
               window.qa.currentTime >= 1,
-          terminalStates, {timeout: Math.min(timeoutMs, 20000)});
+          terminalStates,
+          {polling: 1000, timeout: Math.min(timeoutMs, 20000)});
       const state = await page.evaluate(() => window.qa.state);
       if (screenshots && state === 'playing') {
         await page.screenshot({path: prefix + '-playing.png', fullPage: true});
-        await page.locator('#status').evaluate((element) => {
+        const statusWasHidden = await page.locator('#status').evaluate((element) => {
+          const wasHidden = element.hidden;
           element.hidden = true;
+          return wasHidden;
         });
         await page.screenshot(
             {path: prefix + '-video-playing.png', fullPage: true});
-        await page.locator('#status').evaluate((element) => {
-          element.hidden = false;
-        });
+        await page.locator('#status').evaluate(
+            (element, hidden) => { element.hidden = hidden; }, statusWasHidden);
       }
     }
 
     await page.waitForFunction(
         (states) => states.includes(window.qa && window.qa.state),
-        terminalStates, {timeout: timeoutMs});
+        terminalStates, {polling: 1000, timeout: timeoutMs});
     const qa = await page.evaluate(() => structuredClone(window.qa));
+    qa.effectivePresented = effectivePresentedFrames(qa);
     fs.writeFileSync(prefix + '-qa.json', JSON.stringify(qa, null, 2) + '\n');
     if (screenshots)
       await page.screenshot({path: prefix + '-ended.png', fullPage: true});
 
-    if (qa.state !== 'ended')
-      throw new Error('playback did not reach EOS: ' + JSON.stringify(qa));
-    if (qa.mode !== expectedMode) {
-      throw new Error(
-          'mode mismatch: expected ' + expectedMode + ', got ' + qa.mode);
-    }
-    if (!(qa.totalVideoFrames > 0 && qa.presentedFrames > 0))
-      throw new Error('no decoded frames: ' + JSON.stringify(qa));
-    if (qa.corruptedVideoFrames !== 0) {
-      throw new Error('corrupted frames: ' + JSON.stringify(qa));
-    }
-    if (!(qa.duration > 0 && Number.isFinite(qa.duration) &&
-        Number.isFinite(qa.currentTime) && Math.abs(qa.currentTime - qa.duration) < 0.25))
-      throw new Error('invalid EOS timing: ' + JSON.stringify(qa));
-    if (expectedMode === 'seek' &&
-        !qa.seekEvents.some((event) => event.event === 'seeked')) {
-      throw new Error('seek did not complete: ' + JSON.stringify(qa));
-    }
+    validatePlayback(qa, expectedMode);
 
     const systemInfo = await browserSession.send('SystemInfo.getInfo');
     fs.writeFileSync(

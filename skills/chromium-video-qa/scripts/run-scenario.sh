@@ -48,6 +48,8 @@ CDP_WAIT_SECONDS="${CDP_WAIT_SECONDS:-30}"
 SCENARIO_TIMEOUT_SECONDS="${SCENARIO_TIMEOUT_SECONDS:-60}"
 PAGE_TIMEOUT_MS="${PAGE_TIMEOUT_MS:-45000}"
 QA_DRIVER_TIMEOUT_MS="${QA_DRIVER_TIMEOUT_MS:-60000}"
+QA_HUD="${QA_HUD:-1}"
+QA_FULLSCREEN="${QA_FULLSCREEN:-0}"
 SEEK_AT="${SEEK_AT:-2}"
 SEEK_TO="${SEEK_TO:-4}"
 KEEP_REMOTE="${KEEP_REMOTE:-0}"
@@ -56,6 +58,32 @@ NODE_BIN="${NODE_BIN:-node}"
 SSH_CONNECT_TIMEOUT="${SSH_CONNECT_TIMEOUT:-7}"
 VIDEO_DEVICE_REMOTE="${VIDEO_DEVICE_REMOTE:-/dev/video0}"
 RUNTIME_STATUS_REMOTE="${RUNTIME_STATUS_REMOTE:-/sys/class/video4linux/${VIDEO_DEVICE_REMOTE##*/}/device/power/runtime_status}"
+
+[[ "$QA_HUD" == 0 || "$QA_HUD" == 1 ]] || {
+  echo "QA_HUD must be 0 or 1" >&2
+  exit 2
+}
+[[ "$QA_FULLSCREEN" == 0 || "$QA_FULLSCREEN" == 1 ]] || {
+  echo "QA_FULLSCREEN must be 0 or 1" >&2
+  exit 2
+}
+if [[ ! -v QA_MONITOR_INTERVAL_SECONDS ]]; then
+  if [[ "$QA_HUD" == 0 ]]; then
+    QA_MONITOR_INTERVAL_SECONDS=1
+  else
+    QA_MONITOR_INTERVAL_SECONDS=0.2
+  fi
+fi
+if ! [[ "$QA_MONITOR_INTERVAL_SECONDS" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ &&
+    "$QA_MONITOR_INTERVAL_SECONDS" =~ [1-9] ]]; then
+  echo "QA_MONITOR_INTERVAL_SECONDS must be a positive number" >&2
+  exit 2
+fi
+if [[ "$QA_HUD" == 0 ]]; then
+  qa_screenshots=0
+else
+  qa_screenshots="${QA_SCREENSHOTS:-1}"
+fi
 
 [[ "$VIDEO_DEVICE_REMOTE" =~ ^/dev/video[0-9]+$ ]] || {
   echo "VIDEO_DEVICE_REMOTE must be a /dev/videoN path" >&2
@@ -214,11 +242,11 @@ remote_media="$remote_root/media/$id.${media##*.}"
 
 remote_log="$remote_root/$id-chromium.log"
 url="$("$NODE_BIN" -e '
-  const [root, id, mode, media, mime, timeoutMs, seekAt, seekTo, run] = process.argv.slice(1);
+  const [root, id, mode, media, mime, timeoutMs, seekAt, seekTo, run, hud, fullscreenRequested] = process.argv.slice(1);
   const url = new URL("file://" + root + "/video-qa.html");
-  url.search = new URLSearchParams({id, mode, src: "file://" + media, mime, timeoutMs, seekAt, seekTo, run});
+  url.search = new URLSearchParams({id, mode, src: "file://" + media, mime, timeoutMs, seekAt, seekTo, run, hud, fullscreenRequested});
   process.stdout.write(url.href);
-' "$remote_root" "$id" "$mode" "$remote_media" "$mime" "$PAGE_TIMEOUT_MS" "$SEEK_AT" "$SEEK_TO" "$run_token")"
+' "$remote_root" "$id" "$mode" "$remote_media" "$mime" "$PAGE_TIMEOUT_MS" "$SEEK_AT" "$SEEK_TO" "$run_token" "$QA_HUD" "$QA_FULLSCREEN")"
 
 launch="exec env"
 launch+=" XDG_RUNTIME_DIR=$(quote "$XDG_RUNTIME_DIR_REMOTE")"
@@ -245,6 +273,9 @@ flags=(
   "--vmodule=v4l2_stateful_video_decoder=4,v4l2_device=3,video_decoder_pipeline=2"
   --disable-component-update
 )
+if [[ "$QA_FULLSCREEN" == 1 ]]; then
+  flags+=(--start-fullscreen)
+fi
 for flag in "${flags[@]}"; do
   launch+=" $(quote "$flag")"
 done
@@ -279,7 +310,8 @@ setsid "${ssh_cmd[@]}" -N -S "$tunnel_socket" -M \
 tunnel_pid=$!
 
 setsid bash "$script_dir/monitor-rootless.sh" "$SCENARIO_TIMEOUT_SECONDS" \
-  "$target" "$run_token" "$remote_root" "$VIDEO_DEVICE_REMOTE" "${ssh_cmd[@]}" \
+  "$target" "$run_token" "$remote_root" "$VIDEO_DEVICE_REMOTE" \
+  "$QA_MONITOR_INTERVAL_SECONDS" "${ssh_cmd[@]}" \
   >"$prefix-monitor.log" 2>"$prefix-monitor.stderr" &
 monitor_pid=$!
 
@@ -303,7 +335,7 @@ set +e
 CDP_URL="http://127.0.0.1:$CDP_LOCAL_PORT" \
 QA_EXPECTED_URL="$url" QA_RUN_TOKEN="$run_token" \
 QA_PROFILE="$remote_root/profile" QA_BROWSER_PATH="${active_port[1]}" \
-QA_DRIVER_TIMEOUT_MS="$QA_DRIVER_TIMEOUT_MS" \
+QA_DRIVER_TIMEOUT_MS="$QA_DRIVER_TIMEOUT_MS" QA_SCREENSHOTS="$qa_screenshots" \
 NODE_PATH="${NODE_PATH:-}" \
 timeout --foreground "$SCENARIO_TIMEOUT_SECONDS" \
   "$NODE_BIN" "$script_dir/drive-video-qa.js" "$prefix" "$mode" \

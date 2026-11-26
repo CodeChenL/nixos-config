@@ -5,7 +5,7 @@ const {test} = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
+const {spawn, spawnSync} = require('node:child_process');
 const {check} = require('./check-observation');
 
 test('TERM drains an in-flight rootless sample without fabricating UNKNOWN', {timeout: 5000}, async () => {
@@ -28,7 +28,7 @@ test('TERM drains an in-flight rootless sample without fabricating UNKNOWN', {ti
   });
   const child = spawn('setsid', ['bash', path.join(__dirname, 'monitor-rootless.sh'), '10',
     'mock', 'a'.repeat(32), '/tmp/chromium-video-qa.ABCDEF123456', '/dev/video0',
-    process.execPath, transport, state]);
+    '0.2', process.execPath, transport, state]);
   let output = '';
   let errors = '';
   child.stdout.on('data', (data) => { output += data; });
@@ -46,3 +46,13 @@ test('TERM drains an in-flight rootless sample without fabricating UNKNOWN', {ti
     fs.rmSync(state, {recursive: true, force: true});
   }
 });
+
+for (const interval of ['0', '-1', 'not-a-number']) {
+  test(`invalid monitor interval ${interval} is rejected before transport`, () => {
+    const result = spawnSync('bash', [path.join(__dirname, 'monitor-rootless.sh'), '1',
+      'mock', 'a'.repeat(32), '/tmp/chromium-video-qa.ABCDEF123456', '/dev/video0',
+      interval, process.execPath, '-e', 'process.exit(99)'], {encoding: 'utf8'});
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /monitor interval must be a positive number/);
+  });
+}

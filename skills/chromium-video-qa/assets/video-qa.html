@@ -28,6 +28,9 @@
   const params = new URLSearchParams(location.search);
   const video = document.querySelector('#video');
   const status = document.querySelector('#status');
+  const hudEnabled = params.get('hud') !== '0';
+  const fullscreenRequested = params.get('fullscreenRequested') === '1';
+  status.hidden = !hudEnabled;
   const numberParam = (name, fallback) => {
     const raw = params.get(name);
     if (raw === null || raw === '')
@@ -44,6 +47,10 @@
     canPlayType: '',
     mediaSourceSupported: null,
     mediaCapabilities: null,
+    hudEnabled,
+    frameCallbackEnabled: hudEnabled &&
+        'requestVideoFrameCallback' in video,
+    fullscreenRequested,
     presentedFrames: 0,
     seekEvents: [],
   };
@@ -53,8 +60,7 @@
   let wallStart;
   let seekRequested = false;
 
-  function update() {
-    const quality = video.getVideoPlaybackQuality();
+  function update(finalQuality = false) {
     Object.assign(qa, {
       currentTime: video.currentTime,
       duration: video.duration,
@@ -63,26 +69,34 @@
       readyState: video.readyState,
       paused: video.paused,
       ended: video.ended,
-      totalVideoFrames: quality.totalVideoFrames,
-      droppedVideoFrames: quality.droppedVideoFrames,
-      corruptedVideoFrames: quality.corruptedVideoFrames,
       wallMs: wallStart === undefined ? 0 :
           Math.round(performance.now() - wallStart),
     });
-    status.textContent = JSON.stringify(qa, null, 2);
-    document.title = 'QA:' + qa.state;
+    if (hudEnabled || finalQuality) {
+      const quality = video.getVideoPlaybackQuality();
+      Object.assign(qa, {
+        totalVideoFrames: quality.totalVideoFrames,
+        droppedVideoFrames: quality.droppedVideoFrames,
+        corruptedVideoFrames: quality.corruptedVideoFrames,
+      });
+    }
+    if (hudEnabled) {
+      status.textContent = JSON.stringify(qa, null, 2);
+      document.title = 'QA:' + qa.state;
+    }
   }
 
   function finish(state, error) {
     qa.state = state;
     if (error)
       qa.error = String(error);
-    update();
+    update(true);
   }
 
   function countFrame() {
     ++qa.presentedFrames;
-    update();
+    if (hudEnabled)
+      update();
     if (!video.ended)
       video.requestVideoFrameCallback(countFrame);
   }
@@ -116,7 +130,7 @@
     qa.state = 'playing';
     await collectCapabilities();
     update();
-    if ('requestVideoFrameCallback' in video)
+    if (qa.frameCallbackEnabled)
       video.requestVideoFrameCallback(countFrame);
     try {
       await video.play();

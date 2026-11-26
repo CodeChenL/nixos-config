@@ -97,6 +97,24 @@ overall。明确 playback error、software fallback、wrong format（若由可�
 
 ## 能力集合与产物
 
+## Profiling 与 HUD 扰动
+
+可视 QA 默认使用 `QA_HUD=1`，页面会显示实时状态。性能基线必须显式使用
+`QA_HUD=0`：该模式从页面加载时隐藏状态浮窗，不注册 `requestVideoFrameCallback`，播放期间不
+逐帧执行 JavaScript、读取 playback quality、序列化 JSON 或修改 DOM。它不提供 presented
+callback 计数（`presentedFrames` 保持 0、`frameCallbackEnabled: false`），而在 EOS 最终读取
+`getVideoPlaybackQuality()`，以 `totalVideoFrames - droppedVideoFrames` 作为
+`effectivePresented` 验证播放。场景低频事件和最终 CDP JSON 仍保持完整，并以
+`hudEnabled: false` 记录模式。
+
+正式 profile 前必须对同一样片、场景和浏览器构建执行 `QA_HUD=0/1` 扰动 A/B。若吞吐、掉帧或
+合成路径差异显著，`QA_HUD=1` 结果只用于诊断，不得作为性能 baseline。
+
+合成效率 profile 使用 `QA_HUD=0 QA_FULLSCREEN=1`。`QA_FULLSCREEN=1` 只让 runner 固定追加
+`--start-fullscreen`，并在页面产物记录 `fullscreenRequested: true`；这只是请求，不能证明实际
+全屏或 direct scanout。报告必须同时保存并核对 KWin 窗口几何与 DRM plane snapshot，证明
+窗口确实覆盖目标输出且合成/scanout 路径符合结论，不能凭 Chromium flag 宣称成功。
+
 “支持的所有格式”是目标 runtime 广告、当前 Chromium 可解析格式和具备可验证 profile/
 bit depth/chroma 样片的交集。每种压缩 codec 至少覆盖一个 8-bit 场景；广告 10-bit/P010 时
 覆盖对应场景；矩阵至少包含一次 seek。still-picture 太短而没采到 fd owner 时只能写

@@ -8,6 +8,19 @@ const os = require('node:os');
 const http = require('node:http');
 const {spawn} = require('node:child_process');
 
+function findExecutable(name) {
+  for (const directory of process.env.PATH.split(path.delimiter)) {
+    const candidate = path.join(directory, name);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {}
+  }
+  throw new Error(`missing test dependency: ${name}`);
+}
+
+const setsidBin = findExecutable('setsid');
+
 async function runScenario(extra = {}) {
   const state = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-mock-'));
   const bin = path.join(state, 'bin');
@@ -15,11 +28,21 @@ async function runScenario(extra = {}) {
   for (const tool of ['ssh', 'scp', 'driver']) {
     fs.writeFileSync(path.join(bin, tool), `#!/bin/sh\nexec '${process.execPath}' '${__dirname}/mock-transport.js' '${tool}' "$@"\n`, {mode: 0o700});
   }
+  fs.writeFileSync(path.join(bin, 'setsid'), `#!/bin/sh
+if [ "$1" = bash ]; then
+  case "$2" in
+    */monitor-rootless.sh) printf '%s\\n' "$@" > "$QA_MOCK_STATE/monitor-args" ;;
+  esac
+fi
+exec '${setsidBin}' "$@"
+`, {mode: 0o700});
   fs.writeFileSync(path.join(state, 'media.mp4'), 'not a real video');
   let remoteRoot;
   try {
     const inherited = {...process.env};
-    for (const key of ['REMOTE_ROOT', 'CDP_REMOTE_PORT', 'SSHPASS', 'CHROMIUM_EXTRA_FLAGS']) delete inherited[key];
+    for (const key of ['REMOTE_ROOT', 'CDP_REMOTE_PORT', 'SSHPASS',
+      'CHROMIUM_EXTRA_FLAGS', 'QA_HUD', 'QA_FULLSCREEN', 'QA_SCREENSHOTS',
+      'QA_MONITOR_INTERVAL_SECONDS']) delete inherited[key];
     const child = spawn('bash', [path.join(__dirname, 'run-scenario.sh'),
       'case', 'full', path.join(state, 'media.mp4'), '-', '-', '-', '8', '-', extra.QA_MOCK_HOLD || '0'], {
       env: {...inherited, PATH: bin + ':' + process.env.PATH,
@@ -40,9 +63,12 @@ async function runScenario(extra = {}) {
     if (fs.existsSync(path.join(state, 'root')))
       remoteRoot = fs.readFileSync(path.join(state, 'root'), 'utf8');
     const read = (name) => fs.existsSync(path.join(state, name)) ? fs.readFileSync(path.join(state, name), 'utf8') : '';
+    const monitorArgs = read('monitor-args').trimEnd();
     return {code, stderr, result: read('case-result.tsv'), calls: read('ssh-calls'),
       monitorErrors: read('case-monitor.stderr'), monitor: read('case-monitor.log'),
       driverRan: !!read('driver-ran'), closeRan: !!read('close-ran'),
+      driverScreenshots: read('driver-screenshots').trim(),
+      monitorArgs: monitorArgs ? monitorArgs.split('\n') : [],
       remoteRemoved: remoteRoot && !fs.existsSync(remoteRoot)};
   } finally {
     if (!remoteRoot && fs.existsSync(path.join(state, 'root')))
@@ -65,6 +91,58 @@ test('preflight existing Chromium aborts without create or remove', async () => 
   assert.equal(result.code, 3, result.stderr);
   assert.doesNotMatch(result.calls, /-- (create|remove) /);
 });
+
+for (const [name, value, expected, interval] of [
+  ['default', undefined, '1', '0.2'],
+  ['enabled', '1', '1', '0.2'],
+  ['disabled', '0', '0', '1'],
+]) {
+  test(`QA_HUD ${name} is included in the run URL`, async () => {
+    const extra = {CDP_LOCAL_PORT: await availablePort()};
+    if (value !== undefined) extra.QA_HUD = value;
+    const result = await runScenario(extra);
+    assert.match(result.calls, new RegExp(`hud=${expected}`));
+    assert.match(result.calls, /fullscreenRequested=0/);
+    assert.doesNotMatch(result.calls, /--start-fullscreen/);
+    assert.equal(result.monitorArgs[7], interval);
+    assert.equal(result.driverScreenshots, expected);
+    if (expected === '0') {
+      assert.doesNotMatch(result.calls,
+          /LIBVA_V4L2_TRACE|profiler|KMS|screenshot/i);
+    }
+  });
+}
+
+test('invalid QA_HUD is rejected before target access', async () => {
+  const result = await runScenario({QA_HUD: 'yes'});
+  assert.equal(result.code, 2, result.stderr);
+  assert.match(result.stderr, /QA_HUD must be 0 or 1/);
+  assert.equal(result.calls, '');
+});
+
+test('QA_FULLSCREEN=1 records the request and adds only the fixed fullscreen flag', async () => {
+  const result = await runScenario({CDP_LOCAL_PORT: await availablePort(),
+    QA_FULLSCREEN: '1'});
+  assert.match(result.calls, /fullscreenRequested=1/);
+  assert.match(result.calls, /--start-fullscreen/);
+});
+
+test('invalid QA_FULLSCREEN is rejected before target access', async () => {
+  const result = await runScenario({QA_FULLSCREEN: 'yes'});
+  assert.equal(result.code, 2, result.stderr);
+  assert.match(result.stderr, /QA_FULLSCREEN must be 0 or 1/);
+  assert.equal(result.calls, '');
+});
+
+for (const interval of ['0', '-1', 'not-a-number']) {
+  test(`invalid QA_MONITOR_INTERVAL_SECONDS ${interval} is rejected before target access`, async () => {
+    const result = await runScenario({QA_MONITOR_INTERVAL_SECONDS: interval});
+    assert.equal(result.code, 2, result.stderr);
+    assert.match(result.stderr,
+        /QA_MONITOR_INTERVAL_SECONDS must be a positive number/);
+    assert.equal(result.calls, '');
+  });
+}
 
 for (const baseline of ['busy', 'error', 'missing', 'transport', 'empty-success']) {
   test('preflight device ' + baseline + ' blocks without directory creation', async () => {
