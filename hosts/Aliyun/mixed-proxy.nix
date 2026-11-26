@@ -28,7 +28,7 @@ in
   options.services.mixed-proxy = {
     publicUdpAddress = lib.mkOption {
       type = lib.types.str;
-      default = "47.254.74.103";
+      default = "47.254.93.245";
       description = "Public address advertised in SOCKS5 UDP association replies.";
     };
     udpPortRange = {

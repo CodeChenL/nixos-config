@@ -65,7 +65,7 @@ async fn stops_connections_when_binary_receives_sigterm() {
     let config = directory.path().join("config.json");
     std::fs::write(&cert, certificate.cert.pem()).unwrap();
     std::fs::write(&key, certificate.signing_key.serialize_pem()).unwrap();
-    std::fs::write(&config, format!(r#"{{"listen":"127.0.0.1:0","tls":{{"certFile":"{}","keyFile":"{}"}},"udp":{{"publicAddress":"47.254.74.103","portRange":{{"from":20000,"to":20127}}}}}}"#, cert.display(), key.display())).unwrap();
+    std::fs::write(&config, format!(r#"{{"listen":"127.0.0.1:0","tls":{{"certFile":"{}","keyFile":"{}"}},"udp":{{"publicAddress":"47.254.93.245","portRange":{{"from":20000,"to":20127}}}}}}"#, cert.display(), key.display())).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_mixed-proxy"))
         .arg("--config")
         .arg(config)

@@ -5,7 +5,7 @@
     "keyFile": "/var/lib/acme/nenorei.cn/key.pem"
   },
   "udp": {
-    "publicAddress": "47.254.74.103",
+    "publicAddress": "47.254.93.245",
     "portRange": { "from": 20000, "to": 20127 }
   }
 }

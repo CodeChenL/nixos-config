@@ -53,7 +53,7 @@ impl Proxy {
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         ));
-        let config: Config = serde_json::from_str(&format!(r#"{{"listen":"{address}","tls":{{"certFile":"unused","keyFile":"unused"}},"udp":{{"publicAddress":"47.254.74.103","portRange":{{"from":20000,"to":20127}}}}}}"#)).unwrap();
+        let config: Config = serde_json::from_str(&format!(r#"{{"listen":"{address}","tls":{{"certFile":"unused","keyFile":"unused"}},"udp":{{"publicAddress":"47.254.93.245","portRange":{{"from":20000,"to":20127}}}}}}"#)).unwrap();
         let state = Arc::new(State {
             auth,
             config,

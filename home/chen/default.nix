@@ -25,10 +25,10 @@ let
       "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
       "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
       "IP-CIDR6,::1/128,DIRECT,no-resolve",
-      // Aliyun / Sub2API 必须直连，避免 Clash 海外代理返回 403/timeout
+      // Aliyun / Sub2API 直连，避免 Clash 海外代理返回 403/timeout（2026-11-26 确认直连）
       "DOMAIN,nenorei.cn,DIRECT",
       "DOMAIN-SUFFIX,nenorei.cn,DIRECT",
-      "IP-CIDR,47.254.74.103/32,DIRECT,no-resolve",
+      "IP-CIDR,47.254.93.245/32,DIRECT,no-resolve",
       // 韩国长上下文网关：本机直连仅 52ms/零丢包，绕代理链反而劣化
       "IP-CIDR,43.133.254.201/32,DIRECT,no-resolve",
       "DOMAIN-KEYWORD,discord,Proxy"
@@ -36,6 +36,9 @@ let
 
     const prependProxy = [
       { name: "SOCKS5-Proxy", type: "socks5", server: "192.168.2.3", port: 7891, udp: true },
+      // Aliyun 代理节点：服务端 mixed-proxy/vless 已于 2026-11-18 停用（8443/8444 全撤，
+      // 见 hosts/Aliyun），客户端节点保留待日后重新挂载、随时开启；未启用期间
+      // 探活失败属预期，不影响其余节点。
       { name: "Aliyun-SOCKS5", type: "socks5", server: "api.nenorei.cn", port: 8443, username: "chen", password: __CLASH_SOCKS5_RUNTIME_PASSWORD_90DB41EA__, udp: true },
       // 443 SNI 分流入口：SNI p.nenorei.cn 经服务器 nginx stream 分流到 mixed-proxy 的 TLS
       // HTTPS 代理模式；证书校验名与 SNI 一致（*.nenorei.cn 泛域名证书覆盖）。仅 TCP。
@@ -237,7 +240,7 @@ in
     const prependRules = [
       "DOMAIN,nenorei.cn,DIRECT",
       "DOMAIN-SUFFIX,nenorei.cn,DIRECT",
-      "IP-CIDR,47.254.74.103/32,DIRECT,no-resolve",
+      "IP-CIDR,47.254.93.245/32,DIRECT,no-resolve",
       // 韩国长上下文网关：本机直连仅 52ms/零丢包，绕代理链反而劣化
       "IP-CIDR,43.133.254.201/32,DIRECT,no-resolve",
     ];

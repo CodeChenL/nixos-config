@@ -169,9 +169,9 @@
     enable = false;
     externalDatabase = true;
     environment = {
-      DATABASE_HOST = "47.254.74.103";
+      DATABASE_HOST = "47.254.93.245";
       DATABASE_PORT = "5432";
-      REDIS_HOST = "47.254.74.103";
+      REDIS_HOST = "47.254.93.245";
       REDIS_PORT = "6379";
     };
   };

@@ -2,7 +2,7 @@
 
 ## 主机信息
 
-- IP：`47.254.74.103`
+- IP：`47.254.93.245`（2026-11-26 自 `47.254.74.103` 迁移；下文历史验收记录保留当时值）
 - 主机名：`ChenAliyun`
 - NixOS：`26.05.20260825.f4f6986`（Xantusia）
 - 内核：`6.18.46`
@@ -23,13 +23,13 @@
 ```sh
 nixos-rebuild switch \
   --flake 'path:/home/chen/nixos-config#Aliyun' \
-  --target-host root@47.254.74.103
+  --target-host root@47.254.93.245
 ```
 
 更新后检查：
 
 ```sh
-ssh root@47.254.74.103 'systemctl is-system-running; systemctl --failed --no-legend'
+ssh root@47.254.93.245 'systemctl is-system-running; systemctl --failed --no-legend'
 ```
 
 ## Secrets
@@ -116,7 +116,7 @@ Aliyun 保持该默认行为并额外开放 `5432`、`6379`。ChenIdeaCentre 已
 **历史数据库关系**：迁移时 ChenIdeaCentre 和 ChenAliyun 曾共用同一套后端：
 
 - `ChenAliyun` 运行 PostgreSQL `0.0.0.0:5432` 和 Redis `0.0.0.0:6379`，是共享后端。
-- `ChenIdeaCentre` 的 Sub2API 通过 `DATABASE_HOST/REDIS_HOST = 47.254.74.103` 连接远程后端，
+- `ChenIdeaCentre` 的 Sub2API 通过 `DATABASE_HOST/REDIS_HOST = 47.254.93.245` 连接远程后端，
   本地不再运行 PostgreSQL/Redis。
 - 两端使用同一份 Sub2API 数据库密码、JWT secret 和 Redis 密码。
 
@@ -170,10 +170,10 @@ PGPASSWORD="$DBPW" pg_dump \
 
 | 主机记录 | 类型 | 值 |
 | --- | --- | --- |
-| `acme-ns` | A | `47.254.74.103` |
+| `acme-ns` | A | `47.254.93.245` |
 | `acme` | NS | `acme-ns.nenorei.cn` |
 | `_acme-challenge` | CNAME | `acme.nenorei.cn` |
-| `api` | A | `47.254.74.103` |
+| `api` | A | `47.254.93.245` |
 
 云端防火墙需允许公网 TCP/UDP `53`、TCP `443`；TCP `80` 用于 HTTP 跳转。
 DNS-01 签发不依赖端口 `80`。这里不自动修改云端防火墙。
@@ -189,8 +189,8 @@ TSIG 密钥不要在 Knot 正在运行时直接删除，否则客户端与服务
 systemctl status knot nginx acme-order-renew-nenorei.cn.service
 systemctl list-timers acme-renew-nenorei.cn.timer
 journalctl -u acme-order-renew-nenorei.cn.service -n 100
-dig @47.254.74.103 acme.nenorei.cn SOA
-dig +tcp @47.254.74.103 acme.nenorei.cn SOA
+dig @47.254.93.245 acme.nenorei.cn SOA
+dig +tcp @47.254.93.245 acme.nenorei.cn SOA
 openssl x509 -in /var/lib/acme/nenorei.cn/fullchain.pem -noout -dates -ext subjectAltName
 curl -I https://api.nenorei.cn/
 curl -I https://api.nenorei.cn/kiro/admin
@@ -236,7 +236,7 @@ ACME 证书，并设置 `NoNewPrivileges = false`，让 `pam_unix` 能借助 set
     "keyFile": "/var/lib/acme/nenorei.cn/key.pem"
   },
   "udp": {
-    "publicAddress": "47.254.74.103",
+    "publicAddress": "47.254.93.245",
     "portRange": { "from": 20000, "to": 20127 }
   }
 }
@@ -280,10 +280,10 @@ HTTPS 与 SOCKS5 两个入口共用一组凭据：用户名 `chen`，密码是�
 `Aliyun-VLESS443` 由 `home/chen/default.nix` 注入；8443/8444 旧入口保留为
 fallback，UDP（游戏）仍走 8443 的 SOCKS5 UDP ASSOCIATE（HTTPS 代理模式仅 TCP）。
 手工代理示例（`p.nenorei.cn` 无 DNS 记录时加 `--resolve`；加一条 `p` A
-`47.254.74.103` 后可省略）：
+`47.254.93.245` 后可省略）：
 
 ```sh
-curl --noproxy '' --resolve p.nenorei.cn:443:47.254.74.103 \
+curl --noproxy '' --resolve p.nenorei.cn:443:47.254.93.245 \
   --proxy https://p.nenorei.cn:443 --proxy-user chen https://example.com/
 ```
 
@@ -310,7 +310,7 @@ HTTPS 代理入口会加密客户端到代理这一段，但它仍是普通 HTTP
 
 UDP 仅经 SOCKS5 的标准 UDP ASSOCIATE 提供，不支持 BIND：客户端保持一条
 TCP 控制连接，mixed-proxy 进程在该连接上分配 UDP 中继端口，中继范围是 UDP `20000-20127`，
-并在应答中公布公网 EIP `47.254.74.103`。代理进程实际绑定云主机网卡地址
+并在应答中公布公网 EIP `47.254.93.245`。代理进程实际绑定云主机网卡地址
 `172.18.14.50`；EIP 不在网卡上，客户端也无法直达内网地址。中继只接受源 IP
 与 TCP 控制连接对端一致的数据报文，控制连接断开后，该关联的中继立即停止。
 公网地址和端口范围分别由 `services.mixed-proxy.publicUdpAddress` 和
@@ -461,7 +461,7 @@ systemctl status sub2api.service
 若此次系统回滚不涉及数据库变更，且已确认当前数据库与目标应用兼容，才可使用简写：
 
 ```sh
-ssh root@47.254.74.103 'nixos-rebuild switch --rollback'
+ssh root@47.254.93.245 'nixos-rebuild switch --rollback'
 ```
 
 如果系统已不能登录，请使用阿里云控制台 VNC/串口；NixOS 使用 EFI NVRAM 启动项
