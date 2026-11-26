@@ -43,6 +43,9 @@ in
       theme = "breeze";
       settings = {
         General.Numlock = "on";
+        # restart display-manager 后也自动重登（sddm 的 Relogin 语义：
+        # 默认 false 只保开机首次自动登录）。
+        Autologin.Relogin = "true";
         Theme = {
           CursorTheme = "breeze_cursors";
           Font = "Ubuntu Mono,18,-1,5,600,0,0,0,0,0,0,0,0,0,0,1,SemiBold";
