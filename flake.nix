@@ -178,7 +178,7 @@
         hostModulesPath = ./hosts/ChenAsahiLinux;
         homeConfig = import ./home/chen/asahi.nix;
         insecurePackages = [
-          "openclaw-2026.6.33"
+          "openclaw-2026.10.5"
           "python-2.7.18.12"
         ];
       };

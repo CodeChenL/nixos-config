@@ -36,6 +36,7 @@
       # armb 包装器（packages.nix）经此连接；ControlMaster 连接复用让
       # rsync+ssh 的每次构建握手近乎零开销。
       "asahi" = {
+        # 10G 有线固定 IP（DHCP 保留）；WiFi 地址 192.168.31.x 会漂移勿用。
         HostName = "192.168.2.35";
         User = "chen";
         IdentityFile = "~/.ssh/id_rsa";
