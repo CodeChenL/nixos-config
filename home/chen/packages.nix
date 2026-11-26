@@ -1,27 +1,64 @@
 { config, pkgs, lib, inputs, osConfig ? { }, ... }:
 
 let
+  # 全部非 internal 特性（上游 52 个特性均为 defaultEnabled:false，按用户要求全开；
+  # nix-store-bundled-marketplace-permissions 为 internal 自动处理，不列入）。
   codexDesktopLinuxFeatures = [
-    "appshots"
+    "account-switcher"
+    "agent-workspace"
     "api-key-model-visibility"
     "api-key-service-tier"
+    "appshots"
+    "authenticated-proxy"
+    "authored-message-visibility"
+    "automation-extensions"
+    "browser-proxy"
+    "chatgpt-dil-markdown-fallback"
+    "chatgpt-dots-any-country"
+    "chatgpt-sidebar-separate-history"
+    "chronicle-skysight"
     "codex-micro"
-    "codex-wrapper-updater"
-    # "directory-only-working-tree-watch"（watchbound）暂移除：上游
-    # watchbound-package.js 的 staging-root 清理在 Nix 沙盒内报 EACCES
-    # （同一脚本在沙盒外构建通过），上游修复后可加回。
+    "community-features-in-gui-settings"
+    "community-profile-isolation"
+    "computer-use-linux"
+    "copilot-reasoning-effort"
+    "desktop-identity"
+    "desktop-new-window"
+    # watchbound 原因沙盒 EACCES 曾移除（上游 watchbound-package.js staging-root
+    # 清理）；上游后续改过该脚本（stage from read-only sources 一类修复），按
+    # "全开"要求重新加入，构建若再报 EACCES 再按证据处置。
+    "directory-only-working-tree-watch"
+    "filesystem-root-follow-ups"
+    "flatpak-chrome-native-messaging"
+    "fork-sidebar-fallback"
     "frameless-titlebar"
     "global-dictation"
+    "global-dictation-gnome"
     "linux-performance-workarounds"
     "mcp-helper-reaper"
+    "model-picker-default-presets"
     "node-repl-reaper"
-    "open-target-discovery"
+    "omarchy-theme"
     "persistent-status-panel"
     "pet-overlay"
+    "preferred-editor-file-links"
+    "project-group-last-updated-sort"
+    "project-task-sort"
+    "read-aloud"
+    "read-aloud-mcp"
+    "reasoning-visibility"
+    "record-and-replay"
     "remote-control-ui"
     "remote-mobile-control"
-    "ssh-command-wrapper"
+    # 互斥取舍（三组冲突各取一方）：弃 shallow-repository-watches 取
+    # directory-only-working-tree-watch（d 节）；弃 shared-app-server-socket 取
+    # account-switcher + community-profile-isolation（2>1 且隔离语义更贴用法）。
+    "start-minimized-to-tray"
+    "thorium-chrome-plugin"
+    "tray-usage"
     "ui-tweaks"
+    "usage-limit-send-attempt"
+    "wayland-global-shortcuts"
   ];
   # Keep the authored ZIP in the flake so theme changes are reproducible and
   # do not depend on a runtime DreamSkin download/import. The package still

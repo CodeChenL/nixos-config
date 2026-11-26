@@ -50,7 +50,7 @@ function runtimeSlider(patched, includeUltra, authMethod, models) {
 
 function model(efforts) {
   return {
-    model: "gpt-5.6-sol",
+    model: "gpt-6.2-sol",
     supportedReasoningEfforts: efforts.map((reasoningEffort) => ({ reasoningEffort })),
   };
 }

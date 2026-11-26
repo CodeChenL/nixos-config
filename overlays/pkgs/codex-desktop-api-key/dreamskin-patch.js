@@ -411,10 +411,16 @@ async function buildPayload(options, assetName) {
 async function main() {
   const options = parseArguments(process.argv.slice(3));
   const assetsDir = path.join(root, "webview", "assets");
-  const indexAssetNames = fs.readdirSync(assetsDir).filter((name) => /^index-[^.]+\.js$/u.test(name));
+  // 26.1111 rspack webview: entry naming collapsed to content hashes. The
+  // main-window entry is the eager chunk that both hosts the rspack runtime
+  // (`export{... as __webpack_require__}`) and bootstraps the app runtime
+  // (`assets/dotnet.js`) — the rspack parallel of the vite-era double proof
+  // (`__vite__mapDeps` + `app-main-`). The detached-window entry exports the
+  // runtime too but never loads the app runtime, keeping the pick unique.
+  const indexAssetNames = fs.readdirSync(assetsDir).filter((name) => /\.js$/u.test(name));
   const entryAssets = indexAssetNames.filter((name) => {
     const candidate = fs.readFileSync(path.join(assetsDir, name), "utf8");
-    return candidate.includes("__vite__mapDeps") && /app-main-[^'"`]+/u.test(candidate);
+    return candidate.includes("as __webpack_require__") && candidate.includes("assets/dotnet.js");
   });
   if (entryAssets.length !== 1) {
     fail(`expected exactly one webview entry asset, found ${entryAssets.length}: ${entryAssets.join(", ")}`);
@@ -442,14 +448,20 @@ async function main() {
     return;
   }
 
-  const bundleText = fs.readdirSync(assetsDir)
-    .filter((name) => /\.js$/u.test(name))
-    .map((name) => fs.readFileSync(path.join(assetsDir, name), "utf8"))
+  const bundleText = ["", "async"].flatMap((directory) => {
+    const dir = path.join(assetsDir, directory);
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && /\.js$/u.test(entry.name))
+      .map((entry) => fs.readFileSync(path.join(dir, entry.name), "utf8"));
+  })
     .join("\n");
   for (const anchor of [
     "data-app-shell-main-surface",
     "app-shell-left-panel",
-    "data-app-shell-header-edge-scroll",
+    // 26.1117 起 data-app-shell-header-edge-scroll 被上游移除；换用同期
+    // app-shell header 渲染面标记（33 处）保持"确系 codex webview"的校验意图。
+    "data-app-shell-header-toolbar",
     "data-codex-composer-root",
     "data-home-ambient-suggestions",
     "data-marker-message",
