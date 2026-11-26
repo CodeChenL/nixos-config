@@ -4,28 +4,35 @@ let
   # 家族首发模型（preset 按首发模型分）：
   #   opus55      = Claude Opus 5.5（变体均自适应 thinking，无独立 think 档；
   #                 走 Sub2API /v1 端点，#max → output_config.effort=max，思考深度可调）
-  #   astra       = GPT-6 Astra xhigh        astra-fast = gpt-6-astra-fast xhigh
-  #   sol         = GPT-6.1 Sol xhigh        sol-fast   = gpt-6.1-sol-fast xhigh
-  #   fast 变种 = 同家族 -fast 通道：模型与思考档位不变，仅模型 ID 加 -fast 后缀。
+  #   astra       = GPT-6.2 Astra xhigh      astra-fast = gpt-6.2-astra-ultrafast xhigh
+  #   sol         = GPT-6.2 Sol xhigh        sol-fast   = gpt-6.2-sol-ultrafast xhigh
+  #   fast 变种 = 同家族快通道（preset 名 -fast）：模型与思考档位不变，仅模型 ID 加 -ultrafast 后缀。
   claude = model "anthropic/claude-opus-5-5" "max";
-  astraHead = model "openai/gpt-6-astra" "xhigh";
-  astraFastHead = model "openai/gpt-6-astra-fast" "xhigh";
-  solHead = model "openai/gpt-6.1-sol" "xhigh";
-  solFastHead = model "openai/gpt-6.1-sol-fast" "xhigh";
-  # 执行层（fixer/observer）跨家兜底 Sol 槽：2026-11-06 由 6.1 Sol 换为 5.6 Sol
-  # （oracle/designer 的 Sol 槽位保持 6.1）。
-  solExec = model "openai/gpt-5.6-sol" "xhigh";
-  solExecFast = model "openai/gpt-5.6-sol-fast" "xhigh";
+  astraHead = model "openai/gpt-6.2-astra" "xhigh";
+  astraFastHead = model "openai/gpt-6.2-astra-ultrafast" "xhigh";
+  solHead = model "openai/gpt-6.2-sol" "xhigh";
+  solFastHead = model "openai/gpt-6.2-sol-ultrafast" "xhigh";
+  # 执行层（fixer/observer）跨家兜底 Sol 槽：历史 2026-11-06 曾由 6.1 降 5.6 Sol，
+  # 6.2 迁移后与家族 Sol 槽合流（现同为 gpt-6.2-sol xhigh）。
+  solExec = model "openai/gpt-6.2-sol" "xhigh";
+  solExecFast = model "openai/gpt-6.2-sol-ultrafast" "xhigh";
   # 检索链快档。
   lunaFast = model "openai/gpt-6-luna-fast" "xhigh";
+  # MiMo UltraSpeed 接回删除前的中段强兜底槽位（2026-11-26 由 v2.6-pro 换
+  # ultraspeed；条目在 opencode.nix providers 手工登记，上游目录无 overlay）。
+  # MiMo 当前目录不暴露变体；固定 #high 会在 fallback 重试前触发
+  # VariantUnavailableError，导致切换成功后停住。使用模型默认档位。
+  mimo = "xiaomi-token-plan-cn/mimo-v2.6-pro-ultraspeed";
   # 家族无关兜底（各链尾部统一，换首发不产生重复项）。
   rest = [
+    mimo
     (model "deepseek/deepseek-flash" "max")
     "minimax-cn-coding-plan/MiniMax-M3.1-Flash"
   ];
   restSearch = [
     (model "deepseek/deepseek-flash" "max")
     lunaFast
+    mimo
     "minimax-cn-coding-plan/MiniMax-M3.1-Flash"
   ];
 
@@ -36,9 +43,9 @@ let
   # designer/fixer/observer 要的是快与视觉（k3.1 系含图像输入），统一
   # k3.1-pro-highspeed 首发、家族 head 不进 fixer/observer。designer 的家族
   # head 上到第 2 首发位（设计判断受益强模型）；fixer/observer 第 2 位固定
-  # Sol 跨家兜底（2026-11-06 起执行层为 GPT-5.6 Sol，oracle/designer 仍 6.1；
+  # Sol 跨家兜底（6.2 迁移后执行层与家族 Sol 槽同为 GPT-6.2 Sol；
   # kimi 失败先落 Sol，再走统一尾巴）。fast 套内所有 gpt 系
-  # 模型（家族 head 与 Sol 兜底）一律走 -fast 通道。opus55：fixer/
+  # 模型（家族 head 与 Sol 兜底）一律走 -ultrafast 通道。opus55：fixer/
   # observer 跟随家族套的 k31→gpt 次序（Opus 首发、Sol 第 3 位），designer 的
   # Opus 占家族套的第 2 首发位（k31 首发、Sol 第 3 位）。
   # preset 与顶层 agents（skills/mcps）按字段合并，顶层不写 model 即不覆盖。

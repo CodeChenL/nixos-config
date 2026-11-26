@@ -193,8 +193,47 @@ in
         "openai" = {
           settings = {
             baseURL = "https://api.nenorei.cn/v1";
-            headerTimeout = 60000;
-            chunkTimeout = 60000;
+            # 长思考模型首 token/块可能超 60s；放宽到 300s（2026-11-14）。
+            headerTimeout = 300000;
+            chunkTimeout = 300000;
+          };
+          options = {
+            maxRetries = 8;
+            timeout = 600000;
+          };
+        };
+        # Xiaomi Token Plan (CN)：models.dev 目录只有 mimo-v2.6-pro/flash 的
+        # provider 条目，mimo-v2.6-pro-ultraspeed 缺登记（上游 overlay 404），
+        # 按 canonical 元数据手工补条目，slim 兜底链引用它时才可解析。
+        # 思考为 toggle 型（thinking.type=enabled|disabled），无变体。
+        "xiaomi-token-plan-cn" = {
+          models = {
+            "mimo-v2.6-pro-ultraspeed" = {
+              modelID = "mimo-v2.6-pro-ultraspeed";
+              name = "MiMo-V2.6-Pro-UltraSpeed";
+              family = "mimo-pro";
+              releaseDate = "2026-09-22";
+              capabilities = {
+                tools = true;
+                reasoning = {
+                  supported = true;
+                  toggle = true;
+                };
+                temperature = true;
+                input = [ "text" "image" "audio" "video" ];
+                output = [ "text" ];
+              };
+              limit = {
+                context = 1048576;
+                output = 131072;
+              };
+              # Token Plan 订阅制不计 token 价（与 mimo-v2.6-pro 目录条目同约定）。
+              cost = {
+                input = 0;
+                output = 0;
+                cache_read = 0;
+              };
+            };
           };
         };
         # Sub2API：Claude 订阅 → Anthropic 兼容端点（/v1/messages、/v1/models），
@@ -203,8 +242,12 @@ in
         "anthropic" = {
           settings = {
             baseURL = "https://api.nenorei.cn/v1";
-            headerTimeout = 60000;
-            chunkTimeout = 60000;
+            headerTimeout = 300000;
+            chunkTimeout = 300000;
+          };
+          options = {
+            maxRetries = 8;
+            timeout = 600000;
           };
         };
       };

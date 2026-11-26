@@ -1,9 +1,10 @@
 # OpenCode Slim
 
-OpenCode 使用 `oh-my-opencode-slim` 替代 OMO；宿主为 **opencode-v2 2.2.6**（Nix 自打包
+OpenCode 使用 `oh-my-opencode-slim` 替代 OMO；宿主为 **opencode-v2 2.3.2**（Nix 自打包
 `overlays/pkgs/opencode-v2`）。上游 issue #51541（toggle 类模型无推理变体，含全部 MiMo）
-未修，mimo 字节补丁已**放弃**，MiMo 随后撤出兜底链（无需 variant）。
-插件固定为 3.0.7 源码构建。系统已升级到 OpenCode v2；
+未修，mimo 字节补丁已**放弃**（无需 variant）；2026-11-26 MiMo UltraSpeed
+接回兜底链中段槽（opencode.nix 手工登记 provider 条目）。
+插件固定为 3.0.10（commit 39e783d，上游未打 tag）源码构建。系统已升级到 OpenCode v2；
 V1 桌面客户端（opencode-desktop）仍保留，但它与 V2 共用全局配置且兼容层会拒绝
 `permissions` 段（详见文末"已知问题"）。
 
@@ -27,19 +28,20 @@ K31→gpt 次序（Opus→K31→Sol）。
 
 | preset | `oracle` | `designer` | `fixer`/`observer` | 说明 |
 | --- | --- | --- | --- | --- |
-| `opus55` | Opus 5.5 max → K31 | K31 → Opus 5.5 max → Sol | Opus 5.5 max → K31 → 5.6 Sol | 思考深度经 `output_config.effort` 可调（无需 -thinking 模型） |
-| `astra`（默认） | Astra xhigh → K31 | K31 → Astra xhigh | K31 → 5.6 Sol xhigh | 重推理家族 |
-| `astra-fast` | Astra Fast xhigh → K31 | K31 → Astra Fast xhigh | K31 → 5.6 Sol Fast xhigh | astra 的 -fast 通道变种 |
-| `sol` | Sol xhigh → K31 | K31 → Sol xhigh | K31 → 5.6 Sol xhigh | Sol 家族 |
-| `sol-fast` | Sol Fast xhigh → K31 | K31 → Sol Fast xhigh | K31 → 5.6 Sol Fast xhigh | sol 的 -fast 通道变种 |
+| `opus55` | Opus 5.5 max → K31 | K31 → Opus 5.5 max → Sol | Opus 5.5 max → K31 → 6.2 Sol | 思考深度经 `output_config.effort` 可调（无需 -thinking 模型） |
+| `astra`（默认） | Astra xhigh → K31 | K31 → Astra xhigh | K31 → 6.2 Sol xhigh | 重推理家族 |
+| `astra-fast` | Astra Ultrafast xhigh → K31 | K31 → Astra Ultrafast xhigh | K31 → 6.2 Sol Ultrafast xhigh | astra 的 -ultrafast 通道变种 |
+| `sol` | Sol xhigh → K31 | K31 → Sol xhigh | K31 → 6.2 Sol xhigh | Sol 家族 |
+| `sol-fast` | Sol Ultrafast xhigh → K31 | K31 → Sol Ultrafast xhigh | K31 → 6.2 Sol Ultrafast xhigh | sol 的 -ultrafast 通道变种 |
 
-fast 变种把套内**所有 gpt 系模型** ID 加 `-fast` 后缀（家族 head 与 Sol 兜底均走
--fast 通道），模型与思考档位不变、尾巴不变。`designer` 第 2 位是家族 head；
-`fixer`/`observer` 第 2 位固定 GPT-5.6 Sol xhigh（2026-11-06 由 6.1 Sol 换入，fast 套为 GPT-5.6 Sol Fast；跨家兜底：
+fast 变种把套内**所有 gpt 系模型** ID 加 `-ultrafast` 后缀（家族 head 与 Sol 兜底均走
+-ultrafast 通道），模型与思考档位不变、尾巴不变。`designer` 第 2 位是家族 head；
+`fixer`/`observer` 第 2 位固定 GPT-6.2 Sol xhigh（6.2 迁移后执行层与家族 Sol 槽合流；跨家兜底：
 kimi 失败先落 Sol 重推理档；`opus55` 中按家族套 K31→gpt 次序落第 3 位）。随后统一
-DeepSeek → MiniMax-M3.1-Flash（MiMo 中段槽已撤除）；`oracle` 次位 Kimi K3.1 Pro
+MiMo UltraSpeed → DeepSeek → MiniMax-M3.1-Flash（MiMo 中段槽已按删除前排序接回）；
+`oracle` 次位 Kimi K3.1 Pro
 Highspeed 后同尾；`explorer`
-保持检索型尾巴（DeepSeek→Luna-fast→MiniMax-M3.1-Flash）。
+保持检索型尾巴（DeepSeek→Luna-fast→MiMo UltraSpeed→MiniMax-M3.1-Flash）。
 `orchestrator` 主模型始终由 `/model` 手选，其 fallback 链为 claude → astra →
 sol → k31 → 通用兜底（不随 preset 切换）。
 
