@@ -75,7 +75,7 @@ index b588691..b14c58a 100644
 +}
 +
 +fn is_gpt_reasoning_model(model_id: &str) -> bool {
-+    model_id.starts_with("gpt-5.6")
++    model_id.starts_with("gpt-5.6") || model_id.starts_with("gpt-6.2")
 +}
 +
 +/// 上游 additionalModelRequestFields schema 只对这些模型开放 effort；
@@ -448,7 +448,7 @@ index b588691..b14c58a 100644
 +    #[test]
 +    fn gpt_models_use_reasoning_effort() {
 +        let r = convert_request(&req(serde_json::json!({
-+            "model": "gpt-5.6-sol", "max_tokens": 1024,
++            "model": "gpt-6.2-sol", "max_tokens": 1024,
 +            "messages": [{"role": "user", "content": "hi"}],
 +            "output_config": {"effort": "max"}
 +        }))).unwrap();
