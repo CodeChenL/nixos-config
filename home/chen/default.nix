@@ -227,12 +227,32 @@ in
         localhost: 192.168.2.1
   '';
 
+  # secrets/ 是 .gitignore 的本地目录：干净检出、或没同步 secrets 的主机
+  # （ChenXiaomiElish 也 import default.nix）上这些文件根本不存在。
+  # 旧实现直接 exit 1 → 整个 home-manager-chen.service 挂掉 → nixos-rebuild
+  # switch 失败。现在：文件缺失 → 警告并跳过 clash 脚本的校验与生成（保留既有
+  # profile，代理不可用但其余配置照常生效）；文件在但不合规（权限/属主/格式）
+  # 仍然硬失败 —— 那是安全问题，不该降级。
   home.activation.checkClashProxyPassword = lib.hm.dag.entryBefore [ "writeBoundary" ] ''
-    ${pkgs.nodejs}/bin/node ${clashProxyGenerator} --check-secret ${lib.escapeShellArg clashProxyPasswordFile} ${lib.escapeShellArg clashVlessSecretDir} || exit 1
+    if [ -e ${lib.escapeShellArg clashProxyPasswordFile} ] && [ -d ${lib.escapeShellArg clashVlessSecretDir} ]; then
+      ${pkgs.nodejs}/bin/node ${clashProxyGenerator} --check-secret ${lib.escapeShellArg clashProxyPasswordFile} ${lib.escapeShellArg clashVlessSecretDir} || exit 1
+    elif [ ! -e ${lib.escapeShellArg clashProxyPasswordFile} ] && [ ! -d ${lib.escapeShellArg clashVlessSecretDir} ]; then
+      echo "Clash proxy: 未找到本地 secrets，跳过 clash 脚本的校验（代理不可用，其余配置不受影响）。" >&2
+    else
+      echo "Clash proxy: secrets 只同步了一半（缺 password 文件或 vless 目录），拒绝静默降级。" >&2
+      exit 1
+    fi
   '';
 
   home.activation.writeClashProxyScript = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-    run ${pkgs.nodejs}/bin/node ${clashProxyGenerator} generate ${lib.escapeShellArg clashProxyPasswordFile} ${lib.escapeShellArg clashVlessSecretDir} ${publicClashScriptTemplate} ${lib.escapeShellArg clashProxyScriptFile} || exit 1
+    if [ -e ${lib.escapeShellArg clashProxyPasswordFile} ] && [ -d ${lib.escapeShellArg clashVlessSecretDir} ]; then
+      run ${pkgs.nodejs}/bin/node ${clashProxyGenerator} generate ${lib.escapeShellArg clashProxyPasswordFile} ${lib.escapeShellArg clashVlessSecretDir} ${publicClashScriptTemplate} ${lib.escapeShellArg clashProxyScriptFile} || exit 1
+    elif [ ! -e ${lib.escapeShellArg clashProxyPasswordFile} ] && [ ! -d ${lib.escapeShellArg clashVlessSecretDir} ]; then
+      echo "Clash proxy: 未找到本地 secrets，跳过写入 clash profile 脚本。" >&2
+    else
+      echo "Clash proxy: secrets 只同步了一半（缺 password 文件或 vless 目录），拒绝静默降级。" >&2
+      exit 1
+    fi
   '';
 
   # Clash Verge 当前激活 profile 使用的 script。
