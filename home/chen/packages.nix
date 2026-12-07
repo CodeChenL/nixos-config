@@ -114,15 +114,44 @@ let
   });
 
   # Keep only packages that can actually be instantiated on the current
-  # system.  This is more reliable than reading `meta.platforms`: overlays
-  # like wpsoffice-cn (a symlinkJoin) drop the upstream platforms metadata,
-  # while the underlying package still throws for unsupported systems.
+  # system.  `meta.platforms`（正规途径）先剔除一批；但它**不代表传递依赖的
+  # 平台支持**，例如 wimlib 自称 platforms.unix，依赖的 ntfs-3g 却只有
+  # x86_64 → aarch64 上求值期就抛 "Unsupported system"。所以还需要
+  # tryEval 兜底（symlinkJoin 类 overlay 会丢掉 platforms meta，更必须靠它）。
+  #
+  # tryEval 的代价：失败时 Nix 只给出 false、**不带错误详情**，所以无法区分
+  # "平台不支持" 与"真实错误"（overlay 写坏 / assert 失败 / insecure 包未许可）。
+  # 这里不再静默吞掉：按 meta 是否支持分两类 trace 记录，被跳过的包名会出现在
+  # 求值日志里。真实错误里最常见的一类（insecure 包未许可）已改成显式的
+  # 主机条件（见 ventoyEnabled），不必再靠 tryEval 掩盖。
   supportedOnCurrentSystem = p:
-    (builtins.tryEval p.drvPath).success;
+    let
+      metaOk = lib.meta.availableOn pkgs.stdenv.hostPlatform p;
+      r = builtins.tryEval p.drvPath;
+      # 用 toString 而不是字符串插值：个别 overlay 产物的 pname 是布尔值
+      # （插值会直接抛 "cannot coerce a Boolean to a string"）。
+      label =
+        if (p ? pname) && (p.pname or null) != null then builtins.toString p.pname
+        else if (p ? name) && (p.name or null) != null then builtins.toString p.name
+        else "<unknown>";
+    in
+      if r.success then true
+      else if metaOk then
+        builtins.trace "packages.nix: 求值失败被跳过（meta 说支持当前平台，多为依赖的平台限制）：${label}" false
+      else
+        builtins.trace "packages.nix: 跳过当前平台不支持的包：${label}" false;
 
-  # codex-desktop-linux only ships x86_64 outputs; keep the desktop client
-  # enabled where it is buildable and skip it elsewhere.
-  codexDesktopEnabled = lib.elem pkgs.stdenv.hostPlatform.system [ "x86_64-linux" ];
+  # ventoy 在 nixpkgs 里被标记为 insecure（已知漏洞），要用必须由系统配置
+  # 显式许可 permittedInsecurePackages。许可它的只有部分主机（ChenIdeaCentre /
+  # ChenRadxaOrionO6N）；其它主机（Elish / Asahi / WSL / Aliyun）没许可，
+  # 求值会直接失败 —— 以前被包过滤的 tryEval 静默吞掉了。
+  ventoyEnabled =
+    lib.any (lib.hasPrefix "ventoy-") (osConfig.nixpkgs.config.permittedInsecurePackages or [ ]);
+
+  # 官方 chatgpt 包本身支持 aarch64-linux，但本仓库只在 x86_64 上验证过桌面端，
+  # 因此 Elish / Asahi 等 aarch64 主机暂不安装（codex 模块用同一条件，见
+  # home/chen/codex/default.nix 的 codexDesktopEnabled）。
+  codexDesktopEnabled = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
 
   ghidraMcpEnabled =
     (osConfig.networking.hostName or null) == "ChenIdeaCentre"
@@ -130,17 +159,33 @@ let
 
   # nixpkgs marks qq as aarch64-capable, but this override pins an amd64-only
   # deb download; reflect the real support so ARM hosts filter it out.
-  linuxqq = (pkgs.master.qq.overrideAttrs (_: {
-    version = "3.2.32-2026-07-30";
+  # 腾讯已从 CDN 下架 3.2.29+ 的全部 Linux deb（原 URL 404，新目录 403），
+  # 改用 Wayback Machine 的官方存档（同 nixpkgs wechat 的做法）：
+  # https://web.archive.org/web/<timestamp>if_/<原URL>（if_ 避免存档站插入工具栏）。
+  # 存档清单里最新可用的是 3.2.28（2026-04-29）；3.2.27 的快照抓取时已 404。
+  linuxqq = pkgs.master.qq.overrideAttrs (old: {
+    version = "3.2.28-2026-04-29";
     src = pkgs.fetchurl {
-      url = "https://qqdl.gtimg.cn/qqfile/QQNT/9.9.33/release/c97651b2/QQ_3.2.32_260730_amd64_01.deb";
-      hash = "sha256-ga4rhULvUxH8cuz1PJpSOSPINFacew2lLgv0Nguctfk=";
+      url = "https://web.archive.org/web/20260518050040if_/https://dldir1v6.qq.com/qqfile/qq/QQNT/Linux/QQ_3.2.28_260429_amd64_01.deb";
+      hash = "sha256-aOeddKzcDFpw76jqHYtkELUaIZBoQ3dNOC8y4OOh8Nc=";
     };
-  })).overrideAttrs (old: {
     meta = (old.meta or { }) // {
       platforms = [ "x86_64-linux" ];
     };
   });
+
+  # Edge 的 VA-API 硬件解码：Chromium 默认不在 NVIDIA GPU 上启用 VA-API，
+  # 需显式打开 kVaapiOnNvidiaGPUs，否则 edge://gpu 的
+  # "Video Acceleration Information → Decoding" 为空、Video Decode 为
+  # "Software only. Hardware acceleration disabled"。
+  # 实测（NVIDIA RTX 5060 Ti，renderD129）：打开后 GPU 进程才会 dlopen
+  # nvidia_drv_video.so，Decoding 列出 h264/vp8/vp9/hevc/av1 硬件 profile，
+  # Video Decode 变为 "Hardware accelerated"。
+  # 编码仍为空：NVIDIA 的 VA-API 驱动只暴露 NVDEC 解码，NVENC 编码不走 VA 路径。
+  # 用 nixpkgs microsoft-edge 包的官方 commandLineArgs 参数传入（其 wrapper
+  # 以 --add-flags 追加），非 hack。commandLineArgs 是包的函数参数而非
+  # derivation attr，只能经包级 override 传递。
+  edge = pkgs.microsoft-edge.override { commandLineArgs = "--enable-features=VaapiOnNvidiaGPUs"; };
 in
 
 {
@@ -245,13 +290,16 @@ in
     firefox
     google-chrome
     chromium
-    microsoft-edge
+    edge
 
     # ── 下载 ───────────────────────────────────────────────────
     freedownloadmanager
 
     # ── 通讯 ─────────────────────────────────────────────────
-    pkgs.nur.repos.xddxdd.dingtalk
+    # dingtalk（NUR xddxdd）依赖 openssl_1_1，26.11 已移除该属性 → 求值失败并被
+    # supportedOnCurrentSystem 过滤掉（本机实际已不再安装）。显式注释掉，避免继续
+    # 依赖 tryEval 静默丢包；修好 overlay（改用 openssl 3）后可恢复。
+    # pkgs.nur.repos.xddxdd.dingtalk
     feishu
     telegram-desktop
     linuxqq
@@ -324,7 +372,6 @@ in
     e2fsprogs
     exfatprogs
     squashfsTools
-    ventoy
     testdisk
     foremost
     cdrtools
