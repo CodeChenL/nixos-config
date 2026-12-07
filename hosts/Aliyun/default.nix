@@ -89,7 +89,52 @@ in
     authentication = ''
       host all all 0.0.0.0/0 md5
     '';
+    # 显式钉住大版本：默认跟随 system.stateVersion（26.11 → postgresql_18），钉住后
+    # "主版本升级"变成可评审的一行改动，而不是 stateVersion 的隐式副作用。
+    package = pkgs.postgresql_18;
+    # 固定数据目录：默认是 /var/lib/postgresql/<package 大版本>，升级 PG 大版本时
+    # 会静默换目录并 initdb 一个空集群（旧数据留在旧目录不再被使用）。钉成与版本
+    # 无关的路径后，升级必须显式做 pg_upgrade。
+    # 注意：这只保证「固定目录里已有集群」时版本不匹配会显式失败；若固定目录为空而
+    # 旧集群仍在 /var/lib/postgresql/17，模块会 initdb 空集群（应用面对空库）——
+    # 由下面的 preStart 守卫拦住。迁移步骤见 hosts/Aliyun/README.md。
+    dataDir = "/var/lib/postgresql/data";
+    # pg_upgrade 要求新旧集群的 locale / encoding 一致（旧集群 PG 17.12 实测：
+    # datcollate/datctype = en_US.UTF-8、server_encoding = UTF8），所以这两项钉死。
+    # checksums 不再钉：initdbArgs 只在数据目录为空、真正 initdb 时才生效，对现有集群
+    # （/var/lib/postgresql/data，2026-12-06 迁移时为匹配旧集群建成 checksums off）
+    # 没有任何影响。将来若目录丢失：旧集群 /var/lib/postgresql/17 已删 → 新集群按 PG 18
+    # 默认（checksums on）初始化；17 还在 → 迁移守卫直接失败，按 README 手工 initdb。
+    # 若要从现有（checksums off）集群再做 pg_upgrade：手工 initdb 时显式传
+    # `--no-data-checksums`（PG 18 专属参数），或先给现有集群离线开 checksums
+    # （pg_checksums --enable，见 hosts/Aliyun/README.md）。
+    initdbArgs = [
+      "--locale=en_US.UTF-8"
+      "--encoding=UTF8"
+    ];
   };
+
+  # postgresql.service 是 ProtectSystem=strict + ReadWritePaths=<dataDir>；目录不存在时
+  # systemd 在 NAMESPACE 阶段就失败（226/NAMESPACE），负责 initdb 的 ExecStartPre 根本
+  # 跑不到 —— 2026-12-06 首次部署 26.11 时遇到（当时手动 install -d 后才起来）。
+  # 用 tmpfiles 预先建好目录，避免下次部署/目录丢失时重演。
+  systemd.tmpfiles.rules = [ "d /var/lib/postgresql/data 0700 postgres postgres -" ];
+
+  # 迁移保护：固定 dataDir 后，若旧集群仍在而固定目录是空的，模块自带的 preStart 会
+  # initdb 一个空集群（应用面对空库、旧数据留在旧目录）—— 静默"丢数据"。这里用
+  # mkBefore 抢在模块 preStart 之前检查并直接失败，强制先按 README 手工 initdb +
+  # pg_upgrade。
+  # 用模块导出的 $PGDATA 判断（而不是硬编码路径）：把 dataDir 临时改回
+  # /var/lib/postgresql/17 做回滚时，守卫不会把自己人拦下。
+  # 这是一次性的 17 → 18 守卫；迁移收尾删掉 /var/lib/postgresql/17 后即失效。
+  systemd.services.postgresql.preStart = lib.mkBefore ''
+    if [ "$PGDATA" = /var/lib/postgresql/data ] \
+       && [ ! -e "$PGDATA/PG_VERSION" ] && [ -e /var/lib/postgresql/17/PG_VERSION ]; then
+      echo "postgresql: $PGDATA 为空但旧集群 /var/lib/postgresql/17 仍在；" >&2
+      echo "            先按 hosts/Aliyun/README.md 手工 initdb + pg_upgrade（或把 dataDir 改回 /var/lib/postgresql/17）。" >&2
+      exit 1
+    fi
+  '';
 
   services.redis.servers."" = {
     bind = "0.0.0.0";
@@ -159,5 +204,5 @@ in
   ];
 
   nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
-  system.stateVersion = "25.11";
+  system.stateVersion = "26.11";
 }
