@@ -12,7 +12,7 @@
 #     的 Bun 运行时直接加载；只有 ./gui-experimental 是编译好的 CJS。
 #   * 只拉起官方 `agy acp --stdio --process-per-session`，不抽 OAuth token、
 #     不伪造 IDE 头、不打私有 HTTP 端点。
-#   * 前置：opencode >= 2.3.2（本仓库 opencode-v2 2.4.2 满足）+ agy 已装并登录
+#   * 前置：opencode >= 2.3.2（本仓库 opencode-v2 2.4.4 满足）+ agy 已装并登录
 #     （home/chen/packages-cli.nix 的 programs.antigravity-cli 提供；找不到时
 #     可用 AGY_BIN 指定绝对路径）。
 #   * 合规：Antigravity 团队口径（antigravity-cli#1701）是「不修改的 acp runtime

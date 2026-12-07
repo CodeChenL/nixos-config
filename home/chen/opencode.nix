@@ -113,6 +113,15 @@ in
         # dist/plugin.js 双导出（v1 server / v2 setup），store 路径进入 spec。
         "opencode-mem@file:${pkgs.opencode-mem}"
         slimPlugin
+        # Antigravity 官方 ACP（agy acp --stdio）：把订阅里的 Gemini 模型接进
+        # OpenCode。只拉起官方 ACP 服务，不抽 OAuth token、不伪造 IDE 头。
+        # 前置：agy 已安装并登录（packages-cli.nix 的 programs.antigravity-cli）；
+        # 找不到时可用 AGY_BIN 指定绝对路径。
+        # 合规提醒（antigravity-cli#1701）：Antigravity 团队口径是「不修改的
+        # acp runtime + 单用户交互式开发」才合规；Code Mode（opencode 驱动
+        # 工具循环）在消费者账号下有争议，需要时切 Pure ACP 或走
+        # GEMINI_API_KEY 认证路径。
+        "opencode-antigravity-acp@file:${pkgs.opencode-antigravity-acp}"
       ];
       update = "disable";
       default_agent = "orchestrator";

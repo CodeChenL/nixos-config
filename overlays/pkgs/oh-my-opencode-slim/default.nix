@@ -1,25 +1,27 @@
 { final, prev, ... }:
 
 let
-  # 3.0.10 = commit 39e783d07509（2026-11-23，上游未打 tag，沿用"版本=commit"惯例；
-  # 含 fallback credit-exhaustion 容错切换、tui sidebar 修复、multiplexer 特性）。
+  # 3.0.10 = commit d78adcea1dc4（2026-11-29，上游未打 tag，沿用"版本=commit"惯例；
+  # 含 config hook 去 Bun global 修复、skills autoinvoke_skills 配置项、zellij 堆叠修复）。
   version = "3.0.10";
   bun = final.unstable.bun;
   # 宿主（opencode-v2）编译期 catalog：github.com/anomalyco/opencode 的
   # package.json → workspaces.catalog。@opentui/* 与 solid-js 由 TUI 宿主与插件
   # 共享进程全局状态（OPENTUI_* 环境变量注册表），必须与宿主内嵌版本完全一致，
   # 否则 TUI 插件加载时报 "already registered with different configuration"。
-  # 当前对应 opencode-v2 2.3.2 tag 的 catalog（@opentui 0.8.4）；升级
-  # opencode-v2 版本时须按对应 tag 的 package.json 同步更新这三个值。
+  # 当前对应 nixpkgs 官方 opencode 2.4.4 的 catalog（@opentui 0.9.12 / solid-js
+  # 1.9.17）。注意：hostCatalog 必须与实际宿主版本一致——2.4.5 是 0.9.13、
+  # 2.4.4 是 0.9.12、2.4.3 是 0.9.9；solid-js 三版未动。
+  # 升级宿主版本时须按对应 tag 的 package.json 同步更新这三个值。
   hostCatalog = {
-    "@opentui/core" = "0.8.4";
-    "@opentui/solid" = "0.8.4";
+    "@opentui/core" = "0.9.12";
+    "@opentui/solid" = "0.9.12";
     "solid-js" = "1.9.17";
   };
   src = prev.fetchzip {
-    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/39e783d07509";
+    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/d78adcea1dc4";
     extension = "tar.gz";
-    hash = "sha256-u2vIBq5iujGx7D8JNuh2xWHEo9hA1GuTkDDqD3FD8R8=";
+    hash = "sha256-CRjNOriVrzQQ8smx42zubOF72TwhtGA8rATgKENAC3g=";
   };
   # OpenCode v2's session inbox admits ONE queued entry per turn boundary, so
   # each queued internal initiator (task_report updates, terminal notices) costs

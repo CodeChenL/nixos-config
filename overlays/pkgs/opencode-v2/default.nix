@@ -1,90 +1,43 @@
-# prev：overlay 的前一层包集。默认值仅为独立验证提供
-# （nix-build -E 'let pkgs = import <nixpkgs> {}; in pkgs.callPackage ./overlays/pkgs/opencode-v2 {}'），
-# 仓库 overlay 接入时显式传入 { inherit prev; }。
-{ prev ? import <nixpkgs> { } }:
+# opencode-v2：指向 nixpkgs 官方 opencode 包（不再自打包 npm 平台二进制）。
+#
+# 迁移背景（2026-12-06）：此前自打包 npm 预编译二进制 @opencode/cli-linux-<arch>
+# （autoPatchelf + dontStrip + wrapProgram 注入 libstdc++）。改为直接用 nixpkgs
+# 官方包，减少一个需要手工维护 hash 的 overlay：
+#   - 官方包从源码用 bun 构建（fetchFromGitHub tag + fetchBunDeps），产物是
+#     dist/cli-*/bin/opencode；不涉及 npm 平台二进制的 .bun 载荷段，故无需 dontStrip。
+#   - 官方包已显式 wrap OpenTUI 运行时 dlopen 的库（wayland / alsa-lib /
+#     libpulseaudio / libxcb），并强制 PATH 带 ripgrep、内嵌 models.dev 数据
+#     （OPENCODE_DISABLE_MODELS_FETCH）——这几点自打包版都缺。
+#
+# 版本：nixpkgs-master 通道（inputs.nixpkgs-master）当前为 2.4.4，比上游最新 2.4.5
+# 落后一个版本；nixos-unstable 通道更旧（2.4.1）。要跟进上游需等 nixpkgs 更新，
+# 或临时改回自打包（见 git 历史）。
+#
+# 兼容名：官方包只提供 bin/opencode；稳定通道 26.11 的 opencode 本身已是 v2，两者
+# bin/opencode 同名冲突（必须替换而非并存，见 packages-cli.nix）。历史自打包版同时
+# 提供 opencode2 入口名，这里用 symlinkJoin 补回 opencode2，避免既有调用路径失效。
+{ prev ? import <nixpkgs> { }, final ? prev }:
 
-# OpenCode v2 CLI 自打包（nixpkgs 暂无 v2 包）。
-# 直接取 npm 平台二进制包 @opencode/cli-linux-<arch>-${version}：
-#   tarball 结构为 package/bin/opencode + package/package.json，
-#   二进制是 ELF 动态链接（interpreter /lib64/ld-linux-*.so.2），需 autoPatchelfHook
-#   修正解释器与 RPATH 才能在 nix store 里运行。
-# 哈希为 nix-prefetch-url 对 tarball 实测的内容哈希，并已与 npm 元数据
-# dist.integrity（sha512）交叉校验一致。
 let
-  version = "2.3.2";
-
-  # 平台 → npm 平台包 CPU 后缀 + 实测 sha256（nix-prefetch-url 输出转 SRI）
-  targets = {
-    x86_64-linux = {
-      cpu = "x64";
-      hash = "sha256-hFRo41qlorV0lFoLlmdeZMYE9Sec7ZqnJFBo2MC29rs=";
-    };
-    aarch64-linux = {
-      cpu = "arm64";
-      # 2026-11-17 复核：sha512 与 npm 元数据 dist.integrity 一致，DoH 与本地
-      # DNS 两条独立路由字节相同。旧值 Buf2AobQ… 为此前误标的镜像重打包值。
-      hash = "sha256-kak3Ep79ro64wMUBiuUz+fNRF/Jv/ZpNH3pfnaHmkwY=";
-    };
-  };
-
-  target =
-    targets.${prev.stdenv.hostPlatform.system}
-      or (throw "opencode-v2: 不支持的平台 ${prev.stdenv.hostPlatform.system}");
+  # master 由 overlays/default.nix 注入到 final（不是 prev）：overlay 自身的产出
+  # attrset，用 final.master 才能拿到；用 prev.master 会报 attribute missing。
+  upstream = final.master.opencode;
 in
-prev.stdenvNoCC.mkDerivation {
-  pname = "opencode-v2";
-  inherit version;
+prev.symlinkJoin {
+  name = "opencode-v2-${upstream.version}";
+  paths = [ upstream ];
 
-  src = prev.fetchurl {
-    # 2.3.0 起华为镜像与官方 tgz 字节不一致（不同构建），固定官方源。
-    url = "https://registry.npmjs.org/@opencode/cli-linux-${target.cpu}/-/cli-linux-${target.cpu}-${version}.tgz";
-    inherit (target) hash;
+  postBuild = ''
+    ln -s opencode "$out/bin/opencode2"
+  '';
+
+  # 保留上游 meta 的关键字段，便于 nixpkgs 的检查与 `nix run` 推断 mainProgram。
+  passthru = {
+    inherit (upstream) version;
+    mainProgram = "opencode";
   };
 
-  # npm tarball 解包后顶层只有 package/ 一个目录
-  sourceRoot = "package";
-
-  # mimo 思考档位补丁（上游 issue #51541）已放弃：上游未修，继续逐版重推导锚点
-  # 成本高且改动闭源载荷。MiMo 按模型默认档位使用（见 home/chen/opencode-slim.nix），
-  # 不依赖 none/thinking 变体；上游修复后直接升级即可获得变体。
-
-  nativeBuildInputs = [ prev.autoPatchelfHook prev.makeWrapper ];
-  # ldd 实测仅依赖 glibc（libc/libm/libpthread/libdl/ld-linux）；
-  # 保留 cc.lib 兜底可能的 dlopen 或间接 libstdc++/libgcc_s 依赖（多装无害）。
-  buildInputs = [ prev.stdenv.cc.cc.lib ];
-
-  # 插件运行时才把 npm 依赖解包到 ~/.cache 并 dlopen 其原生模块
-  # （如 opencode-mem 的 onnxruntime/sharp .node），这些文件不在本包输出里，
-  # autoPatchelf 无法处理，且 dlopen 依赖解析不看主二进制 RPATH，
-  # 只能通过启动环境提供 libstdc++。实测缺它时 mem 工具报
-  # "libstdc++.so.6: cannot open shared object file"。
-  postFixup = ''
-    wrapProgram "$out/bin/opencode" \
-      --prefix LD_LIBRARY_PATH : "${prev.lib.makeLibraryPath [ prev.stdenv.cc.cc.lib ]}"
-  '';
-
-  dontConfigure = true;
-  dontBuild = true;
-  # 关键：禁止 fixup 的 strip。二进制内嵌 JS 载荷段 .bun 依赖 EOF 相对偏移定位，
-  # strip -S -p 会重排段布局（实测把 .bun 挪到 .bss 之后、整体缩 3880 字节），
-  # 导致载荷定位失败、退化成裸 bun（--version 显示 bun 1.4.2）。
-  # 仅 autoPatchelf 的 set-interpreter 是均匀移位（实测 +4096），不影响载荷。
-  dontStrip = true;
-
-  installPhase = ''
-    runHook preInstall
-    install -Dm755 bin/opencode "$out/bin/opencode"
-    # npm @opencode/cli 的 bin 映射同时提供 opencode 与 opencode2 两个入口名，
-    # 这里用符号链接保持兼容。
-    ln -s opencode "$out/bin/opencode2"
-    runHook postInstall
-  '';
-
-  meta = {
-    description = "OpenCode v2 AI coding agent CLI (self-packaged from npm platform binary)";
-    homepage = "https://github.com/anomalyco/opencode";
-    license = prev.lib.licenses.mit;
-    platforms = builtins.attrNames targets;
-    mainProgram = "opencode";
+  meta = upstream.meta // {
+    description = "OpenCode v2 CLI (nixpkgs upstream build) + opencode2 compat name";
   };
 }
