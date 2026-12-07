@@ -116,22 +116,6 @@ let
     libxrandr
     libxcb
   ]);
-
-  codexPackage = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system}.codex;
-  # Codex client normalization: keep tool output adjacent to its call before
-  # sending Responses requests, so strict providers tolerate hook-generated
-  # developer messages in the same turn.
-  codexPatchedSource = final.applyPatches {
-    src = codexPackage.src;
-    patches = [
-      ./pkgs/codex-client-normalize-order.patch
-      ./pkgs/codex-auth-status-openai.patch
-    ];
-  };
-  codexPatched = codexPackage.override {
-    srcOverride = codexPatchedSource;
-    sourceRoot = "${codexPatchedSource.name}/codex-rs";
-  };
 in
 {
   # opencode 不再用稳定通道 bun 重编译：nixpkgs PR #564101（rev 6774f7bc 起）
@@ -147,7 +131,11 @@ in
       permittedInsecurePackages = prev.config.permittedInsecurePackages or [ ];
     };
   };
-  llm-agents = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system} // { codex = codexPatched; };
+  # codex 统一用 nixpkgs master（与 opencode 一致），不打补丁：原先的
+  # codex-client-normalize-order / codex-auth-status-openai 两个 patch 按用户要求撤销
+  # （补丁文件已从仓库删除）。若代理端再现 strict-provider / 工具输出顺序问题，可从
+  # git 历史恢复这两个补丁与 override。
+  llm-agents = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system} // { codex = final.master.codex; };
 
   nur =
     let
@@ -259,6 +247,7 @@ in
   natfrp-service = import ./pkgs/natfrp-service { inherit inputs final prev; };
   pgyvisitor = import ./pkgs/pgyvisitor { inherit inputs final prev; };
   radxa-linkr-debuggerctl = radxaLinkrDebuggerCtl;
+  reclaude = import ./pkgs/reclaude { inherit inputs final prev; };
   rustty = inputs.rustty.packages.${prev.stdenv.hostPlatform.system}.rustty;
   sub2api = import ./pkgs/sub2api { inherit inputs final prev; };
   linkr-now-skill = linkrNowSkill;

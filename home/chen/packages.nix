@@ -161,12 +161,24 @@ in
     installModel = true;
   };
 
-  # ── Codex Desktop（仅桌面主机；codex-desktop-linux 仅提供 x86_64 构建）──
-  programs.codexDesktopLinux = lib.mkIf codexDesktopEnabled {
-    enable = true;
-    package = codexDesktopPackage;
-    cliPackage = pkgs.llm-agents.codex;
-  };
+  # ── ChatGPT 桌面（nixpkgs master 官方打包，2026-12-06 起）──────────────
+  # 替代原社区版 codex-desktop-api-key（同一份官方 ChatGPT deb 的二次打包：
+  # 51 个特性开关 + DreamSkin 主题 + computer-use UI + Ultra UI 补丁）。
+  # 官方包不含这些二次修改，bin 名也从 codex-desktop 变为 chatgpt。
+  # 上面 codexDesktopLinuxFeatures / codexDesktopPackage / oneLastKissDreamSkinPackage
+  # 与 overlays/pkgs/codex-desktop-api-key 仍保留（let 惰性，未引用即不求值），
+  # 回滚只需恢复下面的 programs.codexDesktopLinux 块并删掉 home.packages 里的
+  # master.chatgpt。
+  #
+  # 旧块（社区版）：
+  #   programs.codexDesktopLinux = lib.mkIf codexDesktopEnabled {
+  #     enable = true;
+  #     package = codexDesktopPackage;
+  #     cliPackage = pkgs.llm-agents.codex;
+  #   };
+  #
+  # 实际安装见下面 home.packages 的 `++ lib.optionals codexDesktopEnabled
+  # [ pkgs.master.chatgpt ]`；~/.codex 模块改用官方包路径（见 codex/default.nix）。
 
   systemd.user.services.dsh-web = {
     Unit = {
@@ -343,6 +355,18 @@ in
 
     # ── AI / LLM ─────────────────────────────────────────────────
     ollama
+    # 桌面 GUI 客户端（bin/opencode-desktop）：只给有桌面的主机 —— 本文件被
+    # ChenIdeaCentre 与 ChenXiaomiElish（平板）import，共享的 packages-cli.nix
+    # 还被无头构建机（Asahi / Radxa / WSL）import，GUI 运行时不该拖进去。
+    unstable.opencode-desktop
+    # reclaude 在 packages-cli.nix（AI CLI 区）声明 —— 本文件 import 了它，
+    # 不要重复列。
+  ] ++ lib.optionals ventoyEnabled [
+    # ventoy 是 insecure 包（见上面 ventoyEnabled）：没许可的主机不能装。
+    ventoy
+  ] ++ lib.optionals codexDesktopEnabled [
+    # ChatGPT 桌面（nixpkgs master 官方打包；见上面「ChatGPT 桌面」说明）。
+    pkgs.master.chatgpt
   ] ++ pkgs.lib.optionals (!(osConfig.services.linyaps.enable or false)) [
     # 容器化应用运行环境
     linyaps

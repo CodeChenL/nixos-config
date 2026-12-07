@@ -25,17 +25,26 @@ let
   # 改为 false 后下次 rebuild 会从 config.toml 移除 ponytail 段。
   enablePonytail = true;
 
-  codexDesktopResources = "${config.programs.codexDesktopLinux.package}/opt/codex-desktop/resources";
+  # 2026-12-06 起桌面端用 nixpkgs master 的官方 chatgpt 包（原为社区
+  # codex-desktop-api-key）。官方包同样提供本模块需要的全部资源
+  # （cua_node/bin/node_repl、cua_node/lib/node_modules、plugins/openai-bundled
+  # 及其 browser/scripts/browser-service.mjs），只缺社区版专属的
+  # mcp-helper-reaper hook —— desktop-hooks.nix 检测到脚本不存在会自动跳过。
+  # 范围沿用原社区版的 x86_64-only（codexDesktopEnabled）。
+  chatgptPackage = pkgs.master.chatgpt;
+  codexDesktopEnabled = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
+
+  codexDesktopResources = "${chatgptPackage}/lib/chatgpt/resources";
   codexBundledMarketplace = "${codexDesktopResources}/plugins/openai-bundled";
   codexNodeRepl = "${codexDesktopResources}/cua_node/bin/node_repl";
   codexNodeReplModules = "${codexDesktopResources}/cua_node/lib/node_modules";
   codexBrowserService = "${codexBundledMarketplace}/plugins/browser/scripts/browser-service.mjs";
-  codexAppVersion = config.programs.codexDesktopLinux.package.version;
+  codexAppVersion = chatgptPackage.version;
 
   codexCatalog = import ./catalog.nix { inherit inputs lib pkgs; };
   omo = import ./omo.nix { inherit lib pkgs; enable = enableOmo; };
   ponytail = import ./ponytail.nix { inherit lib pkgs; enable = enablePonytail; };
-  desktopHooks = import ./desktop-hooks.nix { inherit lib pkgs config; };
+  desktopHooks = import ./desktop-hooks.nix { inherit lib pkgs; };
   codexConfig = import ./config.nix {
     inherit lib pkgs config;
     catalogs = codexCatalog.catalogs;
@@ -45,9 +54,10 @@ let
   };
   authActivations = import ./auth.nix { inherit lib pkgs; };
 in
-# Codex desktop resources only exist on hosts where codexDesktopLinux is
-# enabled (x86_64-only upstream). Keep the whole module inert elsewhere.
-lib.mkIf (config.programs.codexDesktopLinux.enable or false) {
+# Codex desktop resources only exist on hosts where the ChatGPT desktop package
+# is installed (范围沿用原社区版的 x86_64-only). Keep the whole module inert
+# elsewhere.
+lib.mkIf codexDesktopEnabled {
   # Global Codex guidance. Codex loads this from $CODEX_HOME/AGENTS.md
   # before applying repository-local instructions.
   home.file = {
@@ -71,6 +81,8 @@ lib.mkIf (config.programs.codexDesktopLinux.enable or false) {
         如果当前仓库是 Debian 打包仓库，涉及将本地构建的 Linux 内核 .deb 包传输到 Radxa 设备并在远端安装与验证时，必须严格使用 radxa-kernel-deployer skill。
 
         使用 Radxa skills 执行打包或部署时，**绝对禁止**后台运行、异步运行或设置 `run_in_background=true`；必须前台同步运行并等待对应 skill 工作流完整结束后再继续，且不需要额外轮询完成情况。
+
+        对远程机器（ssh 到其它主机 / 板卡 / 服务器）的任何操作，必须用 flock 按远端 IP 串行化，避免多个会话或 agent 并发访问同一台远端：`flock -x /tmp/opencode/remote-<远端IP> <命令>`（`<远端IP>` 用点分十进制，例如 `/tmp/opencode/remote-192.168.2.35`；`-x` 是排他锁，也是 flock 的默认模式）。一条命令里要连续做多个远端操作时用文件描述符全程持锁：`exec 9>/tmp/opencode/remote-<远端IP>; flock -x 9; <操作...>`，全部完成后再释放。排队等锁是预期行为，不要因为等锁就绕过锁或改用无锁方式并行操作。
 
         使用 git 提交时不要使用任何 ai/agent 签名。
       '';

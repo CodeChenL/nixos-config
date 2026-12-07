@@ -4,10 +4,13 @@
 # on cold start. Home Manager regenerates `config.toml` on every switch and
 # would otherwise drop the `hooks.state` trust entry for that user-level hook.
 
-{ lib, pkgs, config }:
+{ lib, pkgs }:
 
 let
-  appDir = "${config.programs.codexDesktopLinux.package}/opt/codex-desktop";
+  # 2026-12-06 起桌面端是 nixpkgs master 的官方 chatgpt 包（bin/chatgpt，应用目录
+  # lib/chatgpt）。社区版专属的 mcp-helper-reaper 安装脚本在该包里不存在，下面的
+  # [ -x ] 判断会直接跳过。
+  appDir = "${pkgs.master.chatgpt}/lib/chatgpt";
   reaperHookMarker = "codex-mcp-helper-reaper-session";
   installScript = "${appDir}/.codex-linux/mcp-helper-reaper/install-session-hook.sh";
   hookTrustUpdater = pkgs.writeScript "hook-trust-updater.js" (builtins.readFile ./hook-trust-updater.js);
@@ -16,16 +19,17 @@ let
     trustDesktopReaperHook = lib.hm.dag.entryAfter [ "materializeCodexConfig" ] ''
       if [ -n "$DRY_RUN_CMD" ]; then
         printf '%s\n' "Would refresh and trust the Desktop mcp-helper-reaper hook"
-      else
-        if [ ! -x "${installScript}" ]; then
-          printf '%s\n' "Desktop mcp-helper-reaper feature is absent; skipping user hook trust" >&2
-          exit 0
-        fi
-
+      elif [ -x "${installScript}" ]; then
         export PATH=${lib.escapeShellArg (lib.makeBinPath [ pkgs.python3 pkgs.nodejs ])}:$PATH
         CODEX_LINUX_APP_DIR=${lib.escapeShellArg appDir} "${installScript}"
         ${pkgs.nodejs}/bin/node "${hookTrustUpdater}" hooks \
           "$HOME/.codex/hooks.json" "$HOME/.codex/config.toml" "${reaperHookMarker}"
+      else
+        # 这里**不能**用 `exit 0`：HM 把所有 home.activation 片段拼进同一个
+        # `set -eu` 脚本，exit 会中止后续 activation（实测被跳过的是
+        # trustPonytailHooks / writeClashProxyScript / writeHtoprc）并让末尾的
+        # GC root 不更新（current-home 停在旧代数）。
+        printf '%s\n' "Desktop mcp-helper-reaper feature is absent; skipping user hook trust" >&2
       fi
     '';
   };

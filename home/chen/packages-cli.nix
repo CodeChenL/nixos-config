@@ -14,12 +14,20 @@
     # ── AI CLI ──────────────────────────────────────────────────
     radxa-linkr-debuggerctl
     rea
-    # opencode v2（@opencode/cli 2.0.26）：bin/opencode + bin/opencode2。
-    # v1 的 unstable.opencode 与之 bin/opencode 冲突，必须替换而非并存。
+    # reclaude（reclaude.cat 官方预编译二进制，见 overlays/pkgs/reclaude）：
+    # 上游发布 linux-amd64 与 linux-arm64 两个构建，本文件被 x86_64 与
+    # aarch64 主机共用。装好后需自行跑一次
+    # `reclaude setup -y --base-url https://www.recode.cat` —— setup 会下载
+    # 上游 Claude Code、建命令别名并改用户 PATH，只能在运行期做。
+    reclaude
+    # opencode v2：nixpkgs master 官方包 + opencode2 兼容名（见 overlays/pkgs/opencode-v2）。
+    # 稳定通道 26.11 的 opencode 本身已是 v2（2.3.0），两者 bin/opencode 同名冲突，
+    # 必须替换而非并存；opencode2 是给旧脚本留的兼容入口。
     opencode-v2
-    # 桌面 GUI 仍是独立 v1 产品线（bin/opencode-desktop，无冲突）。
-    unstable.opencode-desktop
-    unstable.codex
+    # codex CLI：nixpkgs master，不打补丁（见 overlays/default.nix 的 llm-agents）。
+    # 桌面内置 CLI、node_repl 的 CODEX_CLI_PATH、omo/ponytail 插件安装都用同一个包，
+    # 不再装未打补丁的 unstable.codex。
+    pkgs.llm-agents.codex
     pkgs.llm-agents.dsh
     poppler-utils
     qpdf
