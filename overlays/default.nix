@@ -16,7 +16,27 @@ let
     chmod -R u+w "$out"
     substituteInPlace "$out/nix/package.nix" \
       --replace-fail '      ../cmd-ng' '      ../cmd-ng
-      ../apps/radxa_linkr_debugger/tests/model_host/test_linkr_debugger_http_net.c'
+      ../apps/radxa_linkr_debugger/tests/model_host/test_linkr_debugger_http_net.c' \
+      --replace-fail ', wasm-bindgen-cli_0_2_121' ', wasm-bindgen-cli_0_2_121
+, aws-lc' \
+      --replace-fail '    buildInputs = [
+      cacert
+      gtk3
+      udev
+    ];' '    buildInputs = [
+      aws-lc
+      cacert
+      gtk3
+      udev
+    ];' \
+      --replace-fail '    buildInputs = [
+      cacert
+      udev
+    ];' '    buildInputs = [
+      aws-lc
+      cacert
+      udev
+    ];'
   '';
 
   radxaLinkrDebuggerCtl = prev.callPackage "${radxaLinkrDebuggerSrc}/nix/package.nix" { };
@@ -223,17 +243,50 @@ in
   wpsoffice-cn = final.symlinkJoin {
     name = "wpsoffice-cn-fcitx-desktop";
     paths = [ prev.wpsoffice-cn ];
+    # platforms meta 必须透传：symlinkJoin 自带的 meta 不含 platforms，下游
+    # 按 lib.meta.availableOn 过滤会误判成"全平台可用"，而底层包在 aarch64
+    # 上是**求值期**就抛 "Unsupported system"（home/chen/packages.nix 的包
+    # 过滤依赖这个 meta，见那里的说明）。
+    meta = prev.wpsoffice-cn.meta;
     postBuild = ''
       for desktop in $out/share/applications/*.desktop; do
         [ -e "$desktop" ] || continue
         if [ -L "$desktop" ]; then
           cp --remove-destination "$(readlink -f "$desktop")" "$desktop"
         fi
-        substituteInPlace "$desktop" \
-          --replace-fail "Exec=${prev.wpsoffice-cn}/bin/" "Exec=${final.coreutils}/bin/env QT_IM_MODULE=fcitx ${prev.wpsoffice-cn}/bin/"
+        # 上游 desktop 项有两种形态，都要归一化成
+        # Exec=<coreutils>/bin/env QT_IM_MODULE=fcitx <store>/bin/<命令> …：
+        #   1) 26.05 及以前：绝对路径  Exec=<store>/bin/et %F
+        #   2) 26.11 起：裸命令      Exec=et %F（包内 bin/ 下有同名可执行）
+        # 两条 -e 按顺序作用于同一行：第 1 条命中后结果以 / 开头，第 2 条不会再命中。
+        sed -i -E \
+          -e "s|^Exec=${prev.wpsoffice-cn}/bin/|Exec=${final.coreutils}/bin/env QT_IM_MODULE=fcitx ${prev.wpsoffice-cn}/bin/|" \
+          -e "s|^Exec=([^/[:space:]][^[:space:]]*)|Exec=${final.coreutils}/bin/env QT_IM_MODULE=fcitx ${prev.wpsoffice-cn}/bin/\1|" \
+          "$desktop"
       done
 
-      ! grep -R "^Exec=${prev.wpsoffice-cn}/bin" "$out/share/applications"
+      # 断言（覆盖裸命令与旧绝对路径两种形态；上游若改成第三种形态会失败）：
+      #   1) 至少有一条 Exec 行；
+      #   2) 每条 Exec 都必须已注入 fcitx 环境；
+      #   3) 注入后的命令必须在包内 bin/ 下存在（否则注入的是 wrapper 而不是真命令，
+      #      例如 `Exec=env FOO=1 et %F` 会被注入成 …/bin/env 而不是 …/bin/et）。
+      execs=$(grep -REh "^Exec=" "$out/share/applications" || true)
+      if [ -z "$execs" ]; then
+        echo "wpsoffice-cn: 没有找到任何 Exec 行" >&2
+        exit 1
+      fi
+      prefix="Exec=${final.coreutils}/bin/env QT_IM_MODULE=fcitx ${prev.wpsoffice-cn}/bin/"
+      if printf '%s\n' "$execs" | grep -vF "$prefix" | grep -q .; then
+        echo "wpsoffice-cn: 存在未注入 fcitx 环境的 Exec 行" >&2
+        printf '%s\n' "$execs" >&2
+        exit 1
+      fi
+      for prog in $(printf '%s\n' "$execs" | sed -n "s|^''${prefix}||p" | awk '{print $1}' | sort -u); do
+        if [ ! -x "${prev.wpsoffice-cn}/bin/$prog" ]; then
+          echo "wpsoffice-cn: 注入的命令在包内 bin/ 下不存在：$prog" >&2
+          exit 1
+        fi
+      done
     '';
   };
 

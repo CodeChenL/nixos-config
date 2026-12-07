@@ -40,6 +40,22 @@ stdenv.mkDerivation {
     install -Dm644 gpio-ch347.ko $out/lib/modules/${kernel.modDirVersion}/kernel/drivers/gpio/gpio-ch347.ko
     install -Dm644 spi-ch347.ko $out/lib/modules/${kernel.modDirVersion}/kernel/drivers/spi/spi-ch347.ko
 
+    # 26.11 新增的模块树聚合器（pkgs/os-specific/linux/kmod/aggregator.nix）会执行
+    #   sed "1,$(wc -l < modules.order)d; s/\.ko.*/.ko.cer/" modules.dep | xargs cat >> modules.cer
+    # 即先用 `1,Nd` 删掉 modules.dep 的前 N 行（N = modules.order 行数），再把**剩余**每一行
+    # 的模块路径改写成 `<模块>.ko.cer` 并逐个 cat 进 modules.cer —— 也就是要求这些模块旁边
+    # 都有签名证书。内核自带模块与已签名的 nvidia-open 都有；本模块未签名，缺文件会让聚合
+    # 失败（xargs 退出码 123，2026-12-06 升级 26.11 时实测）。给空证书即可：不向 modules.cer
+    # 贡献任何内容，depmod 也不看 .cer。
+    for cer in \
+      kernel/drivers/mfd/mfd-ch347.ko.cer \
+      kernel/drivers/i2c/busses/i2c-ch347.ko.cer \
+      kernel/drivers/gpio/gpio-ch347.ko.cer \
+      kernel/drivers/spi/spi-ch347.ko.cer
+    do
+      : > "$out/lib/modules/${kernel.modDirVersion}/$cer"
+    done
+
     runHook postInstall
   '';
 

@@ -46,14 +46,23 @@ let
       prev.pnpmConfigHook
     ];
 
-    # fetcherVersion 2 与 pnpm 11 lockfile 兼容；nixpkgs 26.11 移除前迁移到 4 并重算 hash。
-    # 2026-11-02: flake 输入更新后 pnpm 工具链产出变化，按 nix 报告的 got 值重算。
+    # fetcherVersion：nixpkgs 26.05 起 `fetcherVersion < 3` 标记废弃、26.11 移除，
+    # 上游要求迁移到 4（4 = 把 pnpm 的 SQLite state db 导出为 SQL 文件，见
+    # nixpkgs PR #522703；>= 3 起 store 打成压缩 tarball 保证可复现）。
+    # 迁移会改变 $out 布局，hash 必须重算；26.11 的 pnpm 是 12.9.0（26.05 为 11.27.0），
+    # 与本项目 pnpm-lock.yaml 的 lockfileVersion 9.0 兼容（fetchPnpmDeps 要求
+    # lockfileVersion 主版本 <= pnpm 主版本）。
     pnpmDeps = prev.fetchPnpmDeps {
       pname = "kiro-rs-admin-ui";
       inherit version;
       src = src + "/admin-ui";
-      fetcherVersion = 2;
-      hash = "sha256-LDN5bUWi3UXfGRVT3PJKTLbOWo0f/8aF7Qgry6jCSLE=";
+      fetcherVersion = 4;
+      # 2026-12-06：nixpkgs 26.05 → 26.11 后重算。26.11 的 pnpm 是 12.9.0（26.05 为
+      # 11.27.0），fetchPnpmDeps 产出的 store 布局随之变化，26.05 上算的旧 hash
+      # （sha256-vwKiMuiqtfOuHj5hKS+3SvPr1edCmue3vgAO+p1gA8U=）必然不匹配；两次独立
+      # 构建得到同一个 got 值，属确定性差异而非下载截断。
+      # lockfileVersion 9.0 ≤ pnpm 主版本 12，仍满足 fetchPnpmDeps 的要求。
+      hash = "sha256-ny8hkq5lK1lz2MLkH3ViVGWwcdk8HSznUYn/VUJiwjM=";
     };
 
     buildPhase = ''
@@ -103,7 +112,15 @@ prev.rustPlatform.buildRustPackage {
   ];
 
   # openssl-src（native-tls-vendored）构建需要 perl。
-  nativeBuildInputs = [ prev.perl ];
+  # 26.11 起还要 pkg-config + 系统 openssl：resolver v2 下 dev/build 依赖链里的
+  # openssl-sys 不带 vendored feature（构建日志里同时出现 `Compiling openssl-src
+  # v300.5.5` 与 openssl-sys 报 "Could not find directory of OpenSSL installation …
+  # pkg-config could not be found"），必须能从 pkg-config 定位系统 OpenSSL。
+  nativeBuildInputs = [
+    prev.perl
+    prev.pkg-config
+  ];
+  buildInputs = [ prev.openssl ];
 
   # rust-embed 在编译期嵌入 admin-ui/dist：装入真实管理界面构建产物。
   postPatch = ''
