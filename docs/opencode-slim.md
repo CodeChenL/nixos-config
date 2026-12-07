@@ -120,5 +120,5 @@ auth.json 入库）。Home Manager 现在通过 `home/chen/opencode-sync-credent
      python3 home/chen/opencode-sync-credentials.test.py
    ```
 
-3. **codex-desktop-api-key 的 divider 性能补丁在新版 bundle 上被跳过**（上游 resizer 契约变化），
-   pointermove 的布局写回未被节流；需适配新契约或明确接受该性能降级。
+3. ~~**codex-desktop-api-key 的 divider 性能补丁在新版 bundle 上被跳过**~~ —— 该社区包已不再
+   安装（桌面端改用 nixpkgs master 的官方 `chatgpt` 包），此条作废。
