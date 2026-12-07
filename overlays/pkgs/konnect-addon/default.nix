@@ -9,7 +9,9 @@
 
 stdenv.mkDerivation {
   pname = "konnect-addon";
-  version = "0.11.0";
+  # 从 konnect 派生，避免与 overlays/pkgs/konnect 的 version 漂移
+  # （本包打包的正是 konnect 的插件与 metadata.json）。
+  version = konnect.version;
   dontUnpack = true;
 
   nativeBuildInputs = [

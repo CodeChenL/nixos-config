@@ -9,7 +9,9 @@
   ];
 
   home.file = {
-    ".konnect/.installed-codex".text = "0.11.0";
+    # 从 pkgs 派生，避免与 overlays/pkgs/konnect 的 version 漂移
+    # （上游 InstalledGuidanceProbe 的缓存 key 含该 marker 版本）。
+    ".konnect/.installed-codex".text = pkgs.konnect.version;
 
     ".config/konnect/config.toml".text = ''
       kicad_cli = "${pkgs.kicad}/bin/kicad-cli"

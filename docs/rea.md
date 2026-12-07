@@ -1,6 +1,6 @@
 # REA：声明式 headless 接线
 
-REA 固定为 **6.4.0**，由 Nix 提供 `rea` 与 `rea-agents`，不运行
+REA 固定为 **7.0.0**，由 Nix 提供 `rea` 与 `rea-agents`，不运行
 `npx`、`rea setup`、`rea update` 或上游安装流程。
 包使用 npm 发布物及同版 Git tag 的 lockfile，分别锁定内容哈希；生产依赖
 在 Nix 构建阶段安装，运行时无需下载 npm 包。更新版本请改
@@ -55,5 +55,20 @@ rea doctor --skill --json
 - 最终 Nix 包调用 Ghidra 12.1.2 反编译自建 ELF，得到与源码一致的
   `return n * 7 + 0xb;`，分析结束后临时 Ghidra 目录无残留。
 - OpenCode JSON 与 Codex TOML 的生成配置校验通过，既有 MCP 保留。
-- ChenIdeaCentre 完整系统构建通过；Orion O6N（ARM）和 WSL 的 Home Manager
-  generation 求值通过。其它分析后端和 ARM 实际执行不在本次验证范围内。
+
+## 验证记录（2026-12-04，7.0.0 升级）
+
+- 7.0.0 相对 6.4.0 的三项行为变更已适配：
+  - ghidra provider 要求 JDK 25+（ghidra 12.2 自身 `application.java.min=25`），
+    overlay 由 `jdk21` 改为 `jdk25`。
+  - 拒绝 symlink 形式的 skill 目录（`config_drift`），smoke 测试改用实体拷贝。
+  - skill 版本 37 → 63、MCP 工具数 170 → 274，smoke 断言同步。
+- `nix build pkgs.rea` 与 `pkgs.rea.tests.smoke` 通过；`rea --version` = 7.0.0。
+- 注意：真实 HOME 下若 skill 是 symlink 安装（6.4.0 时期），7.0.0 会报
+  `config_drift`，需跑一次 `rea setup --skill-client shared --skill` 修复
+  （仅适用于非 Nix 管理的旧 HOME；HM 把 `~/.agents/skills` 托管成 store symlink
+  的主机上这条修复不适用）。
+- 7.0.0 当时：ChenIdeaCentre 完整系统构建通过；Orion O6N（ARM）与 WSL 只做了
+  Home Manager generation 求值。2026-12-06 升级到 26.11 后：ChenIdeaCentre 整机构建
+  通过并已 switch；aarch64 主机（Orion O6N / Asahi / Elish）**仍只验证到求值**，
+  未做真实构建与执行验证。其它分析后端不在本次验证范围内。

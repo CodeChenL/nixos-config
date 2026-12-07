@@ -36,6 +36,15 @@
 
     bashrcExtra = ''
       [ -f "$HOME/.config/shell/secrets-env.sh" ] && . "$HOME/.config/shell/secrets-env.sh"
+      # ~/.local/bin：reclaude 等按官方 install.sh 装到这里的工具（reclaude setup
+      # 会自己往 rc 里塞同样的 PATH 块，那会让 HM 认为 ~/.bashrc 被外部改过 → 触发
+      # 备份冲突。声明式写在这里，外部就不用再动 rc 文件了）。
+      # 用去重守卫：profileExtra 已经追加过一次，而 ~/.bashrc 每个交互 shell 都会
+      # source 一次，不去重会让 PATH 每开一个 shell 就多一截。
+      case ":$PATH:" in
+        *":$HOME/.local/bin:"*) ;;
+        *) export PATH="$PATH:$HOME/.local/bin" ;;
+      esac
       export PS1="[\u@\h \A]\n[\$? \w]\$ "
 
       _flash_require_path() {

@@ -1,9 +1,10 @@
 { inputs, final, prev }:
 let
-  version = "0.2.23";
+  version = "0.2.27";
   src = prev.fetchurl {
     url = "https://github.com/Wei-Shaw/sub2api/releases/download/v${version}/sub2api_${version}_linux_amd64.tar.gz";
-    hash = "sha256-z5+ui5b4MrDYrBmq4kQv/ziDeemcuiDZWd9oOusMb7o=";
+    # 2026-12-03：官方 checksums.txt 校验 sha256=c6034904…70c0a8。
+    hash = "sha256-xgNJBCm0j9/34KyOH+lfMPKaN8IiYkomFw64J/BYwKg=";
   };
 in
 prev.stdenv.mkDerivation {

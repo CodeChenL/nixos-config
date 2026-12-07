@@ -213,10 +213,15 @@ in
 
   # CodeGraphContext（CGC）：本地代码图谱 MCP/CLI，Kuzu 嵌入式后端
   # （打包裁剪策略见 pkgs/codegraphcontext/default.nix 注释）。
-  codegraphcontext = final.callPackage ./pkgs/codegraphcontext {
-    # 用 python313 套件：unstable 默认 3.14 会让 kuzu 0.11.3 源码构建失败
-    # （上游已归档、无 3.14 支持），而 CGC 又要求 mcp>=2.2（stable 只有 1.26）
+  # 整个包（含 autoPatchelfHook / stdenv.cc.cc.lib）都走 **unstable** 通道：
+  # kuzu 是预编译 wheel（上游已归档、无 3.14 源码构建），只能用
+  # unstable 的 python313 套件；若仍用 release-26.05 的 patchelf/gcc 去给
+  # unstable 的 python 打 RPATH，两条通道的 glibc/libstdc++ 版本一旦错位，
+  # 同一进程里加载 _kuzu 与其它 unstable 原生扩展就会 ABI 冲突。
+  # kuzu 官方 wheel 按平台选（x86_64 / aarch64），需要宿主平台标识 → 传 final。
+  codegraphcontext = final.unstable.callPackage ./pkgs/codegraphcontext {
     python3Packages = final.unstable.python313Packages;
+    final = final.unstable;
   };
 
   gleam = prev.gleam.overrideAttrs (oldAttrs: {

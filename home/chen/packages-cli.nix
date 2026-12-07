@@ -2,8 +2,9 @@
 
 {
   # Antigravity CLI（Google 的 Go TUI agent 客户端，命令名 agy）。
-  # nixpkgs-unstable 已打包（stable 26.05 尚无），走 HM 声明式模块以便
-  # 后续 settings/skills/MCP 全部进 Nix。注意：agy 本体在 /nix/store 只读，
+  # 走 HM 声明式模块以便后续 settings/skills/MCP 全部进 Nix；包来源沿用
+  # nixpkgs-unstable（26.11 稳定通道也已打包，换稳定通道前需确认 aarch64 可用）。
+  # 注意：agy 本体在 /nix/store 只读，
   # 官方 install.sh 的自升级路径（~/.local/bin）天然失效，无需额外禁用。
   programs.antigravity-cli = {
     enable = true;

@@ -6,10 +6,10 @@
 
 let
   inherit (final) lib;
-  version = "6.4.0";
+  version = "7.0.0";
   lockfile = prev.fetchurl {
     url = "https://raw.githubusercontent.com/morluto/rea/rea-agents-${version}/package-lock.json";
-    hash = "sha256-tlXiEYl71yAy72kmG+hxDlA3se3neBBsj+9zAwetAFk=";
+    hash = "sha256-WSXVHY1kSOkvhpEXThxZuXfRF4n86GfeIDfAL6JPL8U=";
   };
   wrapperArgs =
     lib.optionals (ghidra != null) [
@@ -21,7 +21,10 @@ let
       "${ghidra}/lib/ghidra"
       "--set-default"
       "JAVA_HOME"
-      prev.jdk21.home
+      # ghidra 12.2 的 application.properties 要求 application.java.min=25；
+      # rea 7.0.0 的 ghidra provider 检查同样要求 JDK 25+（jdk21 报
+      # unsupported_version）。jdk25 = 25.0.5.1+2。
+      prev.jdk25.home
     ]
     ++ [
       "--suffix"
@@ -34,7 +37,7 @@ let
           prev.procps
         ]
         ++ lib.optionals (ghidra != null) [
-          prev.jdk21
+          prev.jdk25
           prev.bash
           prev.coreutils
           prev.gnugrep
@@ -52,7 +55,8 @@ prev.buildNpmPackage (attrs: {
   # prepare/prepack: those are source/release workflows, not offline installs.
   src = prev.fetchurl {
     url = "https://registry.npmjs.org/rea-agents/-/rea-agents-${version}.tgz";
-    hash = "sha512-Vj1zWfSlna5bphGoaoI/TcVBuYvze9u+OyPC3Shz8YkBqaCTqB4COnnRoX7XDwMpwI24ZlFEel2yEj0k8LTWEQ==";
+    # 与 npm 元数据 dist.integrity 一致（nix store prefetch-file --hash-type sha512 实测）。
+    hash = "sha512-aIQx6EVG94lYF0B6CR9LZY0Su+rfhekljIgEdCrAvB/YwIeL9heJYgDDXvKn/2XIbuggNLAs512JmWmAodGMng==";
   };
 
   postPatch = ''
@@ -66,7 +70,7 @@ prev.buildNpmPackage (attrs: {
     ' ${lockfile} > package-lock.json
   '';
 
-  npmDepsHash = "sha256-swbjGsWX/zoQXgR2F5R22Ff8qedS4ZHCz67QBf7phaE=";
+  npmDepsHash = "sha256-07OHXyM8ryP/Ig0eaMMDf4ni/eRZrcNBv+n2Hjy65nI=";
   npmFlags = [ "--ignore-scripts" ];
   npmInstallFlags = [ "--omit=dev" ];
   dontNpmBuild = true;

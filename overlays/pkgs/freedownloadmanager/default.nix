@@ -34,12 +34,21 @@ final.callPackage (
     in
     stdenv.mkDerivation (finalAttrs: {
       pname = "freedownloadmanager";
-      version = "6.35.2.7075";
+      version = "6.36.0.7128";
       dontWrapQtApps = true;
 
+      # 上游只提供 /6/latest/freedownloadmanager.deb 这一个入口，没有版本化目录
+      # （/6/6.36.0.7128/… 实测 404，/6/ 与 /6/latest/ 目录列表 403），
+      # 所以每次上游推送 latest 都必须同步刷新 hash 与 version（否则
+      # fixed-output derivation 报 hash mismatch，构建链断在 home-manager）。
+      # 2026-12-03 复核：同一版本 6.36.0.7128 的 direct URL 与 Wayback 存档
+      # （20261113162511）字节完全一致，说明上游这一版没有再重打包；真要换源时
+      # 可改用存档 URL 冻结字节（同本仓库 qq 的做法）。
+      # 另注：hash 必须用 `nix store prefetch-file` 量 —— 用 curl + sha256sum
+      # 量到的可能是被截断/改写的副本，会钉错。
       src = fetchurl {
         url = "https://files2.freedownloadmanager.org/6/latest/freedownloadmanager.deb";
-        hash = "sha256-gC1+fD+twEDAn8XGSjr1MJaw+jQiexFDGi9VOltzU6k=";
+        hash = "sha256-XLFyp12RtIuDC1JO/sojFXk0WJX833bVesaocwi9CDI=";
       };
 
       nativeBuildInputs = [

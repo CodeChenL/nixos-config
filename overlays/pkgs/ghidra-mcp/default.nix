@@ -1,11 +1,14 @@
 { final, ... }:
 
-assert final.unstable.ghidra.version == "12.1.4";
+# nixpkgs 26.11 的 Ghidra 升到 12.2；ghidra-mcp 7.1.0 是针对 Ghidra 12.2 发布的
+# （6.0.0 对应 12.1.4，已随 nixpkgs 更新失效）。
+assert final.unstable.ghidra.version == "12.2";
 
 let
-  version = "6.0.0";
+  version = "7.1.0";
 
-  # ghidra-mcp 6.0.0 声明 mcp>=1.28.1,<2.0.0；unstable 的 python3Packages.mcp
+  # ghidra-mcp 7.1.0 仍声明 mcp>=1.28.1,<2.0.0（已核对 wheel 的 Requires-Dist）；
+  # unstable 的 python3Packages.mcp
   # 已升到 2.x，这里固定 1.29.0 专供 bridge（wheel 直装，依赖取 nixpkgs 现成包）。
   mcp1 = final.unstable.python3Packages.buildPythonPackage rec {
     pname = "mcp";
@@ -44,7 +47,7 @@ let
 
     src = final.fetchurl {
       url = "https://github.com/bethington/ghidra-mcp/releases/download/v${version}/ghidra_mcp_bridge-${version}-py3-none-any.whl";
-      hash = "sha256-cZOaiQAJgmZkcgFm2PeG86LqJGD37/zYPHN1m6QkEzQ=";
+      hash = "sha256-y+7o4DmDj22F8ukZOSN2XWt7/rcduKNdF2N3EZhCSGs=";
     };
 
     dependencies = [ mcp1 ];
@@ -65,7 +68,7 @@ let
 
     src = final.fetchurl {
       url = "https://github.com/bethington/ghidra-mcp/releases/download/v${version}/GhidraMCP-${version}.zip";
-      hash = "sha256-hncx3ifVFDYyoBCUO5B6ZIXdVNDhlyni+F7p9pLJmHM=";
+      hash = "sha256-AVF2wYQt7GNcpEkH9ar9G+ijt/MHz0AaE61kM2pMGLQ=";
     };
 
     nativeBuildInputs = [ final.unzip ];
