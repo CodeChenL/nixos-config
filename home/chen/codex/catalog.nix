@@ -45,7 +45,8 @@ let
     "openai/gpt-5.5" = providerOverlay "openai/gpt-5.5" "openai" "gpt-5.5";
     "openai/gpt-5.4" = providerOverlay "openai/gpt-5.4" "openai" "gpt-5.4";
     "openai/gpt-5.4-mini" = providerOverlay "openai/gpt-5.4-mini" "openai" "gpt-5.4-mini";
-    "openai/gpt-5.3-codex-spark" = providerOverlay "openai/gpt-5.3-codex-spark" "openai" "gpt-5.3-codex-spark";
+    # GPT-5.3 Codex Spark 已由 OpenAI 下架（models.dev 删除其 provider
+    # overlay，Sub2API 路由也不再提供），故不再登记。
     "openai/gpt-5.2" = providerOverlay "openai/gpt-5.2" "openai" "gpt-5.2";
     # models.dev renamed the "kimi-for-coding" provider to "kimi-code-plan-cn"
     # (same model file names); catalog keys stay unchanged.
@@ -57,8 +58,9 @@ let
     "deepseek/deepseek-v4-pro" = providerOverlay "deepseek/deepseek-v4-pro" "deepseek" "deepseek-v4-pro";
     "xiaomi/mimo-v2.6-pro" = providerOverlay "xiaomi/mimo-v2.6-pro" "xiaomi-token-plan-cn" "mimo-v2.6-pro";
     "xiaomi/mimo-v2.6-flash" = providerOverlay "xiaomi/mimo-v2.6-flash" "xiaomi-token-plan-cn" "mimo-v2.6-flash";
-    "xiaomi/mimo-v2.5-pro" = providerOverlay "xiaomi/mimo-v2.5-pro" "xiaomi-token-plan-cn" "mimo-v2.5-pro";
-    "xiaomi/mimo-v2.5" = providerOverlay "xiaomi/mimo-v2.5" "xiaomi-token-plan-cn" "mimo-v2.5";
+    # MiMo v2.5 / v2.5-pro 对话模型已由小米下架（token-plan 端点与 Sub2API
+    # 路由的模型列表都不再提供），models.dev 也删掉了对应的 provider
+    # overlay，故不再登记；v2.5 的 ASR/TTS 系列仍在端点上，保留。
     # MiniMax models exposed by the ChenIdeaCentre Sub2API route.  The
     # provider overlays preserve the empty reasoning_options declared by
     # models.dev instead of inventing effort levels.  Sub2API's
@@ -163,7 +165,6 @@ let
       { slug = "gpt-5.5"; modelsDevId = "openai/gpt-5.5"; displayName = "GPT-5.5"; supportVerbosity = true; priority = 9; }
       { slug = "gpt-5.4"; modelsDevId = "openai/gpt-5.4"; displayName = "GPT-5.4"; supportVerbosity = true; priority = 16; }
       { slug = "gpt-5.4-mini"; modelsDevId = "openai/gpt-5.4-mini"; displayName = "GPT-5.4 Mini"; priority = 23; }
-      { slug = "gpt-5.3-codex-spark"; modelsDevId = "openai/gpt-5.3-codex-spark"; displayName = "GPT-5.3 Codex Spark"; priority = 26; }
       { slug = "gpt-5.2"; modelsDevId = "openai/gpt-5.2"; displayName = "GPT-5.2"; priority = 29; }
       { slug = "gpt-image-2"; modelsDevId = "openai/gpt-image-2"; displayName = "GPT-Image-2"; toolMode = "direct"; priority = 42; }
       { slug = "MiniMax-M2"; modelsDevId = "minimax/MiniMax-M2"; displayName = "MiniMax M2"; priority = 200; }
@@ -176,8 +177,6 @@ let
       { slug = "MiniMax-M3"; modelsDevId = "minimax/MiniMax-M3"; displayName = "MiniMax M3"; supportsParallelToolCalls = true; priority = 207; }
       { slug = "mimo-v2.6-pro"; modelsDevId = "xiaomi/mimo-v2.6-pro"; displayName = "MiMo V2.6 Pro"; priority = 298; }
       { slug = "mimo-v2.6-flash"; modelsDevId = "xiaomi/mimo-v2.6-flash"; displayName = "MiMo V2.6 Flash"; priority = 299; }
-      { slug = "mimo-v2.5"; modelsDevId = "xiaomi/mimo-v2.5"; displayName = "MiMo V2.5"; priority = 300; }
-      { slug = "mimo-v2.5-pro"; modelsDevId = "xiaomi/mimo-v2.5-pro"; displayName = "MiMo V2.5 Pro"; priority = 301; }
       { slug = "mimo-v2.5-asr"; modelsDevId = "xiaomi/mimo-v2.5-asr"; displayName = "MiMo V2.5 ASR"; toolMode = "direct"; priority = 302; }
       { slug = "mimo-v2.5-tts"; modelsDevId = "xiaomi/mimo-v2.5-tts"; displayName = "MiMo V2.5 TTS"; toolMode = "direct"; priority = 303; }
       { slug = "mimo-v2.5-tts-voiceclone"; modelsDevId = "xiaomi/mimo-v2.5-tts-voiceclone"; displayName = "MiMo V2.5 TTS VoiceClone"; toolMode = "direct"; priority = 304; }
@@ -192,8 +191,6 @@ let
     xiaomi = [
       { slug = "mimo-v2.6-pro"; modelsDevId = "xiaomi/mimo-v2.6-pro"; displayName = "MiMo V2.6 Pro"; baseInstructions = "You are MiMo, an AI assistant developed by Xiaomi."; priority = 1; }
       { slug = "mimo-v2.6-flash"; modelsDevId = "xiaomi/mimo-v2.6-flash"; displayName = "MiMo V2.6 Flash"; baseInstructions = "You are MiMo, an AI assistant developed by Xiaomi."; priority = 2; }
-      { slug = "mimo-v2.5-pro"; modelsDevId = "xiaomi/mimo-v2.5-pro"; displayName = "MiMo V2.5 Pro"; baseInstructions = "You are MiMo, an AI assistant developed by Xiaomi."; priority = 3; }
-      { slug = "mimo-v2.5"; modelsDevId = "xiaomi/mimo-v2.5"; displayName = "MiMo V2.5"; baseInstructions = "You are MiMo, an AI assistant developed by Xiaomi."; priority = 4; }
     ];
     minimax = [
       { slug = "MiniMax-M3"; modelsDevId = "minimax/MiniMax-M3"; displayName = "MiniMax M3"; baseInstructions = "You are Codex, a coding agent based on MiniMax-M3."; supportsParallelToolCalls = true; priority = 1; }
@@ -219,22 +216,29 @@ let
   # DeepSeek's official Codex catalog carries request-shape metadata that
   # a generic models.dev projection cannot infer, including freeform
   # apply_patch, v2 multi-agent mode, and the exact reasoning levels.
-  # Upstream setup script v1.3.0 ships two models: deepseek-flash
-  # (DeepSeek-V4.1-Flash) and deepseek-v4-pro. The catalog JSON lives in a
-  # `CODEX_MODELS_JSON` heredoc inside write_models_json, so extract between
-  # those markers instead of hard-coding line numbers that drift whenever
-  # upstream edits the script preamble.
-  deepseekSetupScript = pkgs.fetchurl {
-    url = "https://cdn.deepseek.com/api-docs/codex-deepseek-setup-en.sh";
-    hash = "sha256-d1ekHOICrdg3d1GNTVxnVxvbAx4xkies68UptvtxryA=";
-  };
-  deepseekOfficialCatalog = pkgs.runCommand "codex-deepseek-official-models.json" {
-    nativeBuildInputs = [ pkgs.gawk pkgs.jq ];
-  } ''
-    ${pkgs.gawk}/bin/awk '/<<.*CODEX_MODELS_JSON/ { grab=1; next } grab && /^CODEX_MODELS_JSON$/ { exit } grab { print }' ${deepseekSetupScript} > "$out"
-    ${pkgs.jq}/bin/jq -e '.models | length == 2' "$out" > /dev/null
-  '';
+  # Upstream setup script ships two models: deepseek-flash
+  # (DeepSeek-V4.1-Flash) and deepseek-v4-pro.
+  #
+  # 原先是从官方 setup 脚本的 CODEX_MODELS_JSON heredoc 里抽取（fetchurl +
+  # awk 标记提取）。但那个 CDN URL **没有版本号**：上游只要改一次脚本前言或
+  # 注释（2026-11-27 就刷过一次）hash 就 mismatch，nixos-rebuild 直接失败。
+  # 现在把抽取出的 JSON 检入仓库（内容与官方脚本内嵌的完全一致）。检入 JSON 自身的
+  # sha256 = c107eb8bdd9443f4cf1383656d72795becbe83b112463ea74cb912ec9c7c614b；
+  # 6093107f… 是官方 setup 脚本本体的 sha256（2026-11-27 抽取时记录，脚本无版本号会漂，
+  # 不能当作 JSON 的校验值），
+  # 构建期不再依赖网络、不再被上游改动打断。上游更新后重新同步：
+  #   curl -fsSL https://cdn.deepseek.com/api-docs/codex-deepseek-setup-en.sh \
+  #     | awk '/<<.*CODEX_MODELS_JSON/{g=1;next} g&&/^CODEX_MODELS_JSON$/{exit} g' \
+  #     | jq . > home/chen/codex/deepseek-official-models.json
+  # 官方目录必须仍是两个模型；上游改形状时同步 JSON 也要一并更新这里。
+  # 断言挂在**会被求值**的这条绑定上：原先单独绑定的 deepseekOfficialModels 没有任何
+  # 引用，let 惰性求值使断言从未执行（检入 JSON 的形状无人校验）。
+  deepseekOfficialCatalog =
+    let m = builtins.fromJSON (builtins.readFile ./deepseek-official-models.json);
+    in assert builtins.length m.models == 2;
+    pkgs.writeText "codex-deepseek-official-models.json" (builtins.readFile ./deepseek-official-models.json);
   proxyCatalog = pkgs.runCommand "codex-model-catalog-proxy.json" {
+    # 官方目录必须仍是两个模型（形状变了要在同步时一并更新断言）
     nativeBuildInputs = [ pkgs.jq ];
   } ''
     ${pkgs.jq}/bin/jq --slurpfile official ${deepseekOfficialCatalog} \
