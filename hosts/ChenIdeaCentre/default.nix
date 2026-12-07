@@ -72,8 +72,8 @@
     # Radxa Linkr 调试器（WebHID 通道）：2026-11-10 复核确认此前未加载，
     # 仅 home.packages 有 CLI 不产生 udev 规则，须在此显式装入。
     pkgs.radxa-linkr-debuggerctl
-    (pkgs.writeTextDir "lib/udev/rules.d/70-codex-micro.rules"
-      (builtins.readFile "${inputs.codex-desktop-linux}/linux-features/codex-micro/resources/70-codex-micro.rules"))
+    # codex-micro 的 udev 规则来自社区 codex-desktop-linux；桌面端已改用 nixpkgs master 的
+    # 官方 chatgpt 包（不再安装社区包及其特性），这条规则随之移除。
     (pkgs.writeTextDir "lib/udev/rules.d/71-webhid.rules" ''
       # Allow the active local session to use WebHID devices.
       ACTION!="remove", KERNEL=="hidraw*", SUBSYSTEM=="hidraw", MODE="0660", TAG+="uaccess"

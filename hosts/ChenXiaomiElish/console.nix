@@ -2,7 +2,9 @@
 
 {
   boot = {
-    initrd.verbose = true;
+    # 26.11 起 scripted stage 1 已移除，boot.initrd.verbose 不再有效果（保留会在
+    # 求值期报错：mkRemovedOptionModule）；initrd 阶段的状态输出由下面 kernelParams
+    # 里的 systemd.show_status=1 控制。
     kernelParams = [
       "console=tty0"
       "fbcon=rotate:1"

@@ -57,7 +57,7 @@ EOF
     (wrapVSCode unstable.vscode "code") # 使用 unstable 最新版 VS Code
     vim
     (pipx.overridePythonAttrs (old: { doCheck = false; }))
-    (lib.lowPrio python2)
+    # python2 已从 nixpkgs 26.11 移除（EOL），不再声明。
 
     # ── .NET ────────────────────────────────────────────────────
     dotnet-sdk

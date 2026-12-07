@@ -122,7 +122,10 @@ in
       domain = acmeDomain;
       extraDomainNames = [ "*.${acmeDomain}" ];
       dnsProvider = "rfc2136";
-      dnsPropagationCheck = true;
+      # 26.11 起 dnsPropagationCheck 已拆成 dnsAuthoritativePropagationCheck
+      # （默认 true）与 dnsRecursivePropagationCheck（默认 false）。原配置是
+      # 显式打开（即旧版唯一的 ANS 检查），与新默认值一致，故直接移除该行；
+      # 不额外打开递归检查，避免引入此前没有的行为。
       environmentFile = acmeEnvironmentFile;
       group = "nginx";
       reloadServices = [ "nginx" ];

@@ -15,7 +15,8 @@
   home.packages = with pkgs; [
     firefox
     chromium
-    libreoffice-fresh
+    # 26.11 起 libreoffice-fresh 已弃用；libreoffice 与它同一 derivation（见 packages.nix）。
+    libreoffice
     gimp
     mpv
     remmina

@@ -15,9 +15,9 @@
 
   networking.hostName = "ChenAsahiLinux";
 
-  # sudo：/etc/group 里 gid 1 被 Debian daemon 与 NixOS wheel 重复占用，
-  # %wheel 按名字匹配时 chen 的 gid 1 被解析成 daemon，sudo 误判不在 wheel。
-  # 按用户名直授绕开组解析；NOPASSWD 沿用此前 Debian 习惯。
+  # sudo：按用户名直授绕开组解析，NOPASSWD 沿用此前 Debian 习惯。
+  # （原注释提到的 /etc/group gid 1 wheel/daemon 冲突已随机器迁到 nixpkgs
+  # 默认 ID 表消解 —— 现在 gid 1 只有 wheel，daemon 组已不存在。）
   security.sudo.extraRules = [
     {
       users = [ "chen" ];
@@ -59,16 +59,8 @@
 
   nixpkgs.config.allowUnsupportedSystem = true;
 
-  # nixpkgs 26.05@fa13731 尚无 avd-fw（Apple Video Decoder 固件），而
-  # nixos-apple-silicon 的 video 模块默认启用 avd 并引用 pkgs.avd-fw。
-  # 从 nixpkgs-unstable 桥接该包（自包含固件闭包），其余保持钉版；
-  # 下次整体更新 nixpkgs 钉版后可移除本 overlay。
-  nixpkgs.overlays = [
-    (final: prev: {
-      avd-fw = final.unstable.avd-fw;
-    })
-  ];
-
+  # 26.11 已自带 avd-fw 0.2（与 unstable 同版本/同 src），原先从 nixpkgs-unstable
+  # 桥接的 overlay 已无必要，2026-12-06 移除（少评估/少拉一份 nixpkgs）。
   hardware.asahi = {
     enable = true;
     # 官方机制（docs/uefi-standalone.md）：Asahi installer 把非自由固件
@@ -125,5 +117,5 @@
   };
 
   boot.loader.systemd-boot.configurationLimit = 30;
-  system.stateVersion = "25.11";
+  system.stateVersion = "26.11";
 }

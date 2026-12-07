@@ -248,7 +248,9 @@ in
     thunderbird
 
     # ── 办公 ──────────────────────────────────────────────────
-    libreoffice-fresh
+    # 26.11 起 libreoffice-fresh 已弃用（会打印 evaluation warning）；libreoffice 与它
+    # 是同一个 derivation（drvPath 相同，26.8.3.1），换成 libreoffice 行为不变。
+    libreoffice
     wpsoffice-cn
 
     # ── 媒体 ──────────────────────────────────────────────────

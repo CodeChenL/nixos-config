@@ -131,9 +131,12 @@ in
   # 注意：swapfile 位于 /var/lib/swapspace（btrfs 下自动 NOCOW），该目录所在子卷不得做快照。
   services.swapspace.enable = true;
 
-  # ── Journal 日志上限：默认无上限，日志堆积会占满磁盘（此前实测 2.1G）──
-  services.journald.extraConfig = "SystemMaxUse=500M";
+  # ── Journal 日志上限：systemd 默认约 10% 文件系统（上限 4G），日志堆积仍会占满
+  #    磁盘（此前实测 2.1G）──
+  # 26.11 起 extraConfig 已无效果（保留会在求值期报错：mkRemovedOptionModule），
+  # 改用 settings.Journal。
+  services.journald.settings.Journal.SystemMaxUse = "500M";
 
   # ── 系统状态版本 ────────────────────────────────────────────────
-  system.stateVersion = "25.11";
+  system.stateVersion = "26.11";
 }

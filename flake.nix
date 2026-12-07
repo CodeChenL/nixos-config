@@ -2,10 +2,15 @@
   description = "ChenIdeaCentre NixOS 配置";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    # 2026-12-06 升级到 release-26.11。上一轮（工作区未提交）把 nixpkgs 从 nixos-26.05
+    # 改成 release-26.05@0f719c36e041，原因是 nixos-26.05 分支头撞上 deno 2.9.8 /
+    # rusty-v8 150.4.0 的 GN "Assignment had no effect"，而官方修复只回合到 release-26.05。
+    # 继续跟 release-*（回合并分支，比 nixos-26.11 多维护性回补）；要回到通道分支
+    # 只需把 url 改成 nixos-26.11。
+    nixpkgs.url = "github:NixOS/nixpkgs/release-26.11";
 
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -138,10 +143,9 @@
         system = "x86_64-linux";
         hostModulesPath = ./hosts/ChenIdeaCentre;
         homeConfig = import ./home/chen;
+        # openssl 1.1 / python2 已从 26.11 移除；ventoy 随通道升到 1.1.18。
         insecurePackages = [
-          "openssl-1.1.1w"
-          "python-2.7.18.12"
-          "ventoy-1.1.12"
+          "ventoy-1.1.18"
         ];
       };
 
@@ -149,9 +153,8 @@
         system = "x86_64-linux";
         hostModulesPath = ./hosts/ChenWSL;
         homeConfig = import ./home/chen/wsl.nix;
-        insecurePackages = [
-          "python-2.7.18.12"
-        ];
+        # python2 已从 26.11 移除，WSL 不再需要任何 insecure 许可。
+        insecurePackages = [ ];
       };
 
       # ── Radxa Orion O6N (CIX Sky1, aarch64) ────────────────────────────
@@ -166,9 +169,7 @@
         hostModulesPath = ./hosts/ChenRadxaOrionO6N;
         homeConfig = import ./home/chen/cli.nix;
         insecurePackages = [
-          "openssl-1.1.1w"
-          "python-2.7.18.12"
-          "ventoy-1.1.12"
+          "ventoy-1.1.18"
         ];
       };
 
@@ -179,7 +180,6 @@
         homeConfig = import ./home/chen/asahi.nix;
         insecurePackages = [
           "openclaw-2026.10.5"
-          "python-2.7.18.12"
         ];
       };
 
