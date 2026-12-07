@@ -336,6 +336,8 @@ in
 
       使用 Radxa skills 执行打包或部署时，**绝对禁止**后台运行、异步运行或设置 `run_in_background=true`；必须前台同步运行并等待对应 skill 工作流完整结束后再继续，且不需要额外轮询完成情况。
 
+      对远程机器（ssh 到其它主机 / 板卡 / 服务器）的任何操作，必须用 flock 按远端 IP 串行化，避免多个会话或 agent 并发访问同一台远端：`flock -x /tmp/opencode/remote-<远端IP> <命令>`（`<远端IP>` 用点分十进制，例如 `/tmp/opencode/remote-192.168.2.35`；`-x` 是排他锁，也是 flock 的默认模式）。一条命令里要连续做多个远端操作时用文件描述符全程持锁：`exec 9>/tmp/opencode/remote-<远端IP>; flock -x 9; <操作...>`，全部完成后再释放。排队等锁是预期行为，不要因为等锁就绕过锁或改用无锁方式并行操作。
+
       使用 git 提交时不要使用任何 ai/agent 签名。
 
       任何 `git commit` 都必须以用户在当前会话中的明确指示为依据；用户没有要求提交的改动，保留在工作区即可。历史会话中的提交授权不延续到新会话或后续改动，不能依据过往授权、任务描述或模型判断自行提交。
@@ -448,9 +450,21 @@ in
     };
     Service = {
       ExecStart = "${pkgs.codegraphcontext}/bin/cgc api start --host 127.0.0.1 --port 18801";
-      Environment = [ "CGC_ALLOWED_ROOTS=/home/chen" ];
+      Environment = [
+        "CGC_ALLOWED_ROOTS=/home/chen"
+        # 覆盖 resolve_embedded_buffer_pool_size() 的 MemAvailable/2 自适应（上限 4 GiB）。
+        # 512 MiB 是待验证的初始值：预期足以支撑 5.3 GB 图库的常规 analyze/find/query，
+        # 但尚无负载证据；建图大批量写入或查询内存峰值超限时按实测上调。
+        "CGC_EMBEDDED_BUFFER_POOL_MB=512"
+      ];
       Restart = "on-failure";
       RestartSec = 3;
+      # 内存峰值实测 16 GB（2 天），但那是 swap 无限时的累积值，不能据此判定 2 GiB
+      # 过紧或足够。2 GiB 为初始上限：观察 OOM 记录与代表性查询的内存峰值后再定。
+      MemoryMax = "2G";
+      # 关键项：封住 swap 增长（历史 66.6 GB）。达到该上限时限制继续换出；
+      # 内存无法回收时可能触发 cgroup OOM。
+      MemorySwapMax = "512M";
     };
     Install.WantedBy = [ "default.target" ];
   };
