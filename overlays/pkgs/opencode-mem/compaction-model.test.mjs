@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
@@ -7,11 +7,15 @@ import vm from "node:vm";
 const bundle = process.env.MEM_BUNDLE;
 assert.equal(typeof bundle, "string", "MEM_BUNDLE must name the built plugin");
 const source = String(readFileSync(bundle, "utf8"));
-// 2.39.0 起 formatMemoriesForCompaction 依赖 services/memory-provenance.js
-// （bundle 外部的纯函数模块）；加载真实源码以保持测试对发行物的忠实。
-const provenanceSource = String(
-  readFileSync(join(dirname(bundle), "services", "memory-provenance.js"), "utf8"),
-).replace(/^export /gm, "");
+// 2.39.0 起 formatMemoriesForCompaction 依赖 bundle 外部的纯函数模块
+// memory-provenance.js：2.x 在 services/，3.0.3 移到 memory/。按实际布局加载真实源码，
+// 以保持测试对发行物的忠实（硬编码单一路径会在目录重组时误报 ENOENT）。
+const provenancePath = [
+  join(dirname(bundle), "memory", "memory-provenance.js"),
+  join(dirname(bundle), "services", "memory-provenance.js"),
+].find((candidate) => existsSync(candidate));
+assert.ok(provenancePath, "memory-provenance.js not found next to the bundle");
+const provenanceSource = String(readFileSync(provenancePath, "utf8")).replace(/^export /gm, "");
 const sessionID = "compacted-fixture";
 const directory = "/fixture/project";
 const model = { providerID: "session-provider", id: "session-model" };
@@ -33,11 +37,31 @@ const functions = [
   assert.ok(end > match.index, `missing closing brace for ${name}`);
   return source.slice(match.index, end + 2).replace(/^export /, "");
 }).join("\n");
-const eventStart = source.indexOf("        event: async (input) => {");
-assert.ok(eventStart >= 0, "missing bundled event hook");
-const eventEnd = source.indexOf("\n        },\n    };\n};", eventStart);
-assert.ok(eventEnd > eventStart, "missing end of bundled event hook");
-const eventHook = `({${source.slice(eventStart, eventEnd + "\n        },".length)}}).event`;
+// event hook 的两种发行物形态（2.x bundle 内对象属性 / 3.0.3 起 startMemoryRuntime 内的
+// `if (event.type === ...)` 分支），都归一化为可直接调用的 `async ({ event }) => {...}`。
+let eventHook;
+const legacyStart = source.indexOf("        event: async (input) => {");
+if (legacyStart >= 0) {
+  // 2.x：`event: async (input) => { ... },` 是对象属性，input.event 即事件本体。
+  const legacyEnd = source.indexOf("\n        },\n    };\n};", legacyStart);
+  assert.ok(legacyEnd > legacyStart, "missing end of bundled event hook");
+  eventHook = `({${source.slice(legacyStart, legacyEnd + "\n        },".length)}}).event`;
+} else {
+  // 3.0.3：compaction 逻辑位于 `if (event.type === "session.compaction.ended") {` 分支，
+  // 事件由外层 handleEvent 解构传入，故包一层 `({ event }) =>` 并直接调用。
+  const branchStart = source.indexOf('            if (event.type === "session.compaction.ended") {');
+  assert.ok(branchStart >= 0, "missing compaction branch in the runtime");
+  const branchEnd = source.indexOf(
+    '\n                    log("Compaction handler error", { error: String(error) });\n                }\n            }\n        },',
+    branchStart,
+  );
+  assert.ok(branchEnd > branchStart, "missing end of compaction branch");
+  const block = source.slice(
+    branchStart,
+    branchEnd + '\n                    log("Compaction handler error", { error: String(error) });\n                }\n            }'.length,
+  );
+  eventHook = `async ({ event }) => {\n${block}\n}`;
+}
 
 function fixture(current = session, options = {}) {
   const effects = { requests: [], logs: [], searches: [], reads: [], messages: [], toasts: [] };
@@ -78,10 +102,13 @@ function fixture(current = session, options = {}) {
     log: (...args) => effects.logs.push(structuredClone(args)),
   });
   vm.runInContext(`${provenanceSource}\n${functions}\nconst EMBEDDED_TAGS_FOOTER_RE = /\\n*Tags: ([^\\n]*)\\s*$/;`, context);
-  const event = vm.runInContext(eventHook, context);
+  const event = vm.runInContext(`(${eventHook})`, context);
+  // 2.x 的 hook 对任意 event.type 都进入注入路径；3.0.3 只认 session.compaction.ended，
+  // 故默认类型按发行物形态选择，其余用例显式传入的类型照旧。
+  const compactionType = legacyStart >= 0 ? "session.compacted" : "session.compaction.ended";
   return {
     effects,
-    compact: (properties = { sessionID }, type = "session.compacted") => event({ event: { type, properties } }),
+    compact: (properties = { sessionID }, type = compactionType) => event({ event: { type, properties } }),
   };
 }
 

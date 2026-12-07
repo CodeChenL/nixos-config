@@ -361,20 +361,25 @@ in
 
   xdg.configFile."opencode/opencode-mem.jsonc" = {
     force = true;
-    text = builtins.toJSON {
+    text = builtins.toJSON ({
       storagePath = "~/.opencode-mem/data";
       embeddingModel = "Xenova/nomic-embed-text-v1";
+      # 3.0 起 Nomic 任务前缀默认开启（embeddingUseTaskPrefixes: false → true）。
+      # 本机 2.x 时期写入的向量没有前缀，直接吃新默认会让 shard 指纹不匹配、写入被拦
+      # （Web UI 会给 re-embed 迁移入口）。先显式保持 false 以沿用既有向量；要用 3.0
+      # 推荐的前缀行为：在 Web UI 跑一次 re-embed 迁移，然后改成 true（或删掉本行）。
+      # 见 docs/MIGRATION-3.0.md 的 after-upgrade checklist。
+      embeddingUseTaskPrefixes = false;
       webServerEnabled = true;
       webServerPort = 4747;
-      webServerHost = "0.0.0.0";
-      # 网络暴露必须带鉴权（插件启动断言）。注意：仅设 apiToken 时 UI 的
-      # index.html 仍会无条件注入自动令牌，等于对局域网裸奔；Basic Auth 拦截
-      # 含静态页在内的全部请求（浏览器原生弹窗）。API 调用需 Basic 凭据 +
-      # x-opencode-mem-token 头（Authorization 已被 Basic 占用，Bearer 仅在
-      # 关闭 Basic 时生效）。密码/令牌经 file:// 间接读取，不落 nix store。
-      webServerAuthUsername = "chen";
-      webServerAuthPassword = "file://~/nixos-config/secrets/opencode/mem-web.pass";
-      webServerApiToken = "file://~/nixos-config/secrets/opencode/mem-web.token";
+      # 只有真正跑 opencode-web 服务的主机才对外暴露（见下面
+      # systemd.user.services.opencode-web 的 lib.mkIf 条件）；其余主机
+      # （Asahi / Radxa / WSL / Elish）绑回环，避免无谓的局域网监听 ——
+      # 何况它们上面也没有 mem 的口令/令牌文件。
+      webServerHost =
+        if (osConfig.networking.hostName or null) == "ChenIdeaCentre"
+        then "0.0.0.0"
+        else "127.0.0.1";
       maxVectorsPerShard = 50000;
       autoCleanupEnabled = true;
       autoCleanupRetentionDays = 30;
@@ -384,10 +389,6 @@ in
       opencodeProvider = "deepseek";
       opencodeModel = "deepseek-flash";
       autoCaptureEnabled = true;
-      memoryProvider = "openai-chat";
-      memoryModel = "MiniMax-M2.7-highspeed";
-      memoryApiUrl = "https://api.minimaxi.com/v1";
-      memoryApiKey = "file://~/nixos-config/secrets/opencode/minimax.key";
       autoCaptureMaxIterations = 5;
       autoCaptureIterationTimeout = 30000;
       aiSessionRetentionDays = 7;
@@ -396,20 +397,50 @@ in
       showUserProfileToasts = true;
       showErrorToasts = true;
       userProfileAnalysisInterval = 10;
-      userProfileMaxPreferences = 20;
-      userProfileMaxPatterns = 15;
-      userProfileMaxWorkflows = 10;
+      # userProfileMax{Preferences,Patterns,Workflows} 已在 3.0 移除（配置里留着会被
+      # 忽略并告警），不再声明；3.0 用 userProfileInject* / userProfileMaxContextBytes 等键，
+      # 未显式设置即取默认。
       userProfileConfidenceDecayDays = 30;
       userProfileChangelogRetentionCount = 5;
       similarityThreshold = 0.6;
       maxMemories = 10;
       injectProfile = true;
-    };
+    } // lib.optionalAttrs ((osConfig.networking.hostName or null) == "ChenIdeaCentre") {
+      # 以下密钥相关键**只在 ChenIdeaCentre 声明**：3.0.3 的 buildConfig 在模块导入期
+      # 就解析 file://，文件不存在会直接抛错（实测），而其它主机（Asahi / Radxa / WSL /
+      # Elish）没有这些 secrets 文件 —— 声明了插件就加载失败。
+      #
+      # 网络暴露必须带鉴权（插件启动断言）。注意：仅设 apiToken 时 UI 的 index.html 仍会
+      # 无条件注入自动令牌，等于对局域网裸奔；Basic Auth 拦截含静态页在内的全部请求
+      # （浏览器原生弹窗）。API 调用需 Basic 凭据 + x-opencode-mem-token 头（Authorization
+      # 已被 Basic 占用，Bearer 仅在关闭 Basic 时生效）。密码/令牌经 file:// 间接读取，
+      # 不落 nix store。
+      webServerAuthUsername = "chen";
+      webServerAuthPassword = "file://~/nixos-config/secrets/opencode/mem-web.pass";
+      webServerApiToken = "file://~/nixos-config/secrets/opencode/mem-web.token";
+      # 手动 provider 兜底（需要 API key；没有 key 的主机不声明，避免 auto-capture 走不通）
+      memoryProvider = "openai-chat";
+      memoryModel = "MiniMax-M2.7-highspeed";
+      memoryApiUrl = "https://api.minimaxi.com/v1";
+      memoryApiKey = "file://~/nixos-config/secrets/opencode/minimax.key";
+    });
   };
 
   # CGC 网关：单进程持有 Kuzu 图库并暴露 REST + MCP（streamable HTTP）。Kuzu 是单写锁，
   # 多个 opencode server/并行会话/CLI 统一经它共享（CGC 官方的多客户端形态）。
   # 仅回环监听；CGC_ALLOWED_ROOTS 放开家目录（MCP 路径沙箱只认 CWD+该变量）。
+  #
+  # 资源限制（2026-12-04）：无限制运行时 2 天累积到 swap 66.6 GB / 内存峰值 16 GB
+  # （实测 VmSize 8.59 TB、VmRSS 334 MB、VmSwap 68 GB）。已确认的事实与推测：
+  #   1) 已确认：Kuzu 0.11.3 打开 5.3 GB 库时 mmap 保留 8 TB 匿名地址空间，
+  #      实际 RSS 仅 30 MB（MAP_NORESERVE，不占 swap，但让 VmSize 巨大）；
+  #   2) 已确认：resolve_embedded_buffer_pool_size() 按 MemAvailable/2 自适应
+  #      （上限 4 GiB）预分配 buffer pool；
+  #   3) 推测：swap 累积主要来自查询临时数据被换出，配合本机 136 GB swap
+  #      （zram + swapspace）而未触发 OOM —— 该归因未经隔离验证。
+  # 对应三项限制：buffer pool 固定 512 MiB、cgroup 内存与 swap 硬上限。
+  # 达限行为：MemorySwapMax 封住 swap 增长；内存无法回收时可能触发 cgroup OOM，
+  # 主进程退出后按 Restart=on-failure 拉起（恢复耗时取决于图库重开，未实测）。
   systemd.user.services.cgc-gateway = {
     Unit = {
       Description = "CodeGraphContext Gateway (REST + MCP streamable HTTP, Kuzu embedded)";
