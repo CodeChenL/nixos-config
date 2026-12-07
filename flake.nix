@@ -118,6 +118,12 @@
               home-manager.useGlobalPkgs = true;
               home-manager.useUserPackages = true;
               home-manager.backupFileExtension = "hm-bak";
+              # 已有 .hm-bak 时 HM 默认直接报错中止（modules/files/check-link-targets.sh）：
+              # 目标文件与 HM 管理版不同 → 想备份成 <file>.hm-bak → 该备份已存在 → 冲突。
+              # 现实里 ~/.bashrc 这类文件常被程序自己改（如 reclaude setup 追加 PATH 块），
+              # 每次都因此把 home-manager-chen.service 搞挂。允许覆盖旧备份即可，
+              # 需要留档的旧备份在覆盖前手工改名保留。
+              home-manager.overwriteBackup = true;
               home-manager.users.chen = homeConfig;
               home-manager.extraSpecialArgs = { inherit inputs; };
             }
