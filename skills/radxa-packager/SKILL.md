@@ -1,6 +1,6 @@
 ---
 name: radxa-packager
-description: Radxa Linux 内核 Debian 包编译打包工作流。
+description: Radxa Linux 内核 Debian 包编译打包工作流。开发容器没起来时先执行 `devcontainer up --workspace-folder .`。
 keywords:
   - radxa
   - linux
@@ -21,6 +21,7 @@ keywords:
 | 原因 | `debian/patches` 和 `Makefile` 包含必要操作 |
 | 并发控制 | 必须使用 `flock`，同一时间仅允许一个 `make deb` 实例 |
 | 运行方式 | **绝对禁止**以任何后台方式运行此 skill；必须前台同步运行并等待完成 |
+| 开发容器 | Host 上通过 `devcontainer exec` 执行；重启后容器没起来时先 `devcontainer up --workspace-folder .` |
 | 默认清理行为 | 默认执行 `make deb`，**不清理**；仅当用户明确要求时才使用 `--clean` |
 
 ## 调用方式
