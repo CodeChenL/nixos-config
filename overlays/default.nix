@@ -150,12 +150,19 @@ in
       allowUnfree = true;
       permittedInsecurePackages = prev.config.permittedInsecurePackages or [ ];
     };
+    overlays = [
+      (_: masterPrev: {
+        # 桌面账号接口显示 ChatGPT 登录信息，供应商仍使用自己的凭据。
+        codex = masterPrev.codex.overrideAttrs (old: {
+          patches = (old.patches or [ ]) ++ [
+            ./pkgs/codex-auth-status-openai.patch
+            ./pkgs/codex-code-mode-function.patch
+          ];
+        });
+      })
+    ];
   };
-  # codex 统一用 nixpkgs master（与 opencode 一致），不打补丁：原先的
-  # codex-client-normalize-order / codex-auth-status-openai 两个 patch 按用户要求撤销
-  # （补丁文件已从仓库删除）。若代理端再现 strict-provider / 工具输出顺序问题，可从
-  # git 历史恢复这两个补丁与 override。
-  llm-agents = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system} // { codex = final.master.codex; };
+  llm-agents = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system};
 
   nur =
     let

@@ -1,0 +1,434 @@
+--- a/core/src/tools/code_mode/execute_spec.rs
++++ b/core/src/tools/code_mode/execute_spec.rs
+@@ -1,5 +1,37 @@
++use codex_protocol::openai_models::ModelInfo;
+ use codex_tools::FreeformTool;
+ use codex_tools::FreeformToolFormat;
++use codex_tools::JsonSchema;
++use codex_tools::ResponsesApiTool;
+ use codex_tools::ToolSpec;
++use std::collections::BTreeMap;
++
++#[derive(serde::Deserialize)]
++#[serde(deny_unknown_fields)]
++pub(crate) struct ExecFunctionArgs {
++    pub(crate) code: String,
++}
++
++pub(crate) fn uses_function_exec(model: &ModelInfo) -> bool {
++    model
++        .experimental_supported_tools
++        .iter()
++        .any(|tool| tool == "exec_function")
++}
++
++pub(crate) fn create_function_exec_tool(description: String) -> ToolSpec {
++    ToolSpec::Function(ResponsesApiTool {
++        name: codex_code_mode::PUBLIC_TOOL_NAME.to_string(),
++        description: format!("Pass the JavaScript source in the code argument.\n\n{description}"),
++        strict: true,
++        defer_loading: None,
++        parameters: JsonSchema::object(
++            BTreeMap::from([("code".to_string(), JsonSchema::string(None))]),
++            Some(vec!["code".to_string()]),
++            Some(false.into()),
++        ),
++        output_schema: None,
++    })
++}
+
+ pub(crate) fn create_code_mode_tool(description: String) -> ToolSpec {
+--- a/core/src/tools/code_mode/execute_handler.rs
++++ b/core/src/tools/code_mode/execute_handler.rs
+@@ -3,4 +3,5 @@
+ use crate::tools::context::ToolPayload;
+ use crate::tools::context::boxed_tool_output;
++use crate::tools::handlers::parse_arguments;
+ use crate::tools::registry::CoreToolRuntime;
+ use crate::tools::registry::ToolExecutor;
+@@ -12,4 +13,5 @@
+
+ use super::ExecContext;
++use super::ExecFunctionArgs;
+ use super::PUBLIC_TOOL_NAME;
+ use super::handle_runtime_response;
+@@ -231,6 +233,15 @@
+             handler_span,
+         );
+-        let result = match payload {
+-            ToolPayload::Custom { input } if is_exec_tool_name(&tool_name) => self
++        let code = match payload {
++            ToolPayload::Custom { input } if is_exec_tool_name(&tool_name) => Ok(input),
++            ToolPayload::Function { arguments } if is_exec_tool_name(&tool_name) => {
++                parse_arguments::<ExecFunctionArgs>(&arguments).map(|args| args.code)
++            }
++            _ => Err(FunctionCallError::RespondToModel(format!(
++                "invalid {PUBLIC_TOOL_NAME} tool input"
++            ))),
++        };
++        let result = match code {
++            Ok(input) => self
+                 .execute(
+                     session,
+@@ -243,7 +254,5 @@
+                 .await
+                 .map(boxed_tool_output),
+-            _ => Err(FunctionCallError::RespondToModel(format!(
+-                "{PUBLIC_TOOL_NAME} expects raw JavaScript source text"
+-            ))),
++            Err(error) => Err(error),
+         };
+         telemetry.finish(
+@@ -258,5 +267,9 @@
+ impl CoreToolRuntime for CodeModeExecuteHandler {
+     fn matches_kind(&self, payload: &ToolPayload) -> bool {
+-        matches!(payload, ToolPayload::Custom { .. })
+-    }
+-}
++        matches!(
++            (&self.spec, payload),
++            (ToolSpec::Freeform(_), ToolPayload::Custom { .. })
++                | (ToolSpec::Function(_), ToolPayload::Function { .. })
++        )
++    }
++}
+--- a/core/src/tools/code_mode/mod.rs
++++ b/core/src/tools/code_mode/mod.rs
+@@ -58,4 +58,7 @@
+ use delegate::CodeModeDispatchWorker;
+ pub(crate) use execute_handler::CodeModeExecuteHandler;
++pub(crate) use execute_spec::ExecFunctionArgs;
++pub(crate) use execute_spec::create_function_exec_tool;
++pub(crate) use execute_spec::uses_function_exec;
+ use output::CodeModeToolOutput;
+ use response_adapter::into_function_call_output_content_items;
+--- a/core/src/tools/spec_plan.rs
++++ b/core/src/tools/spec_plan.rs
+@@ -1055,5 +1055,9 @@
+     let exec_definitions = incremental_exec_enabled.then(|| Arc::new(exec_definitions));
+     let execute_handler = CodeModeExecuteHandler::new(
+-        create_code_mode_tool(exec_description),
++        if crate::tools::code_mode::uses_function_exec(model_info) {
++            crate::tools::code_mode::create_function_exec_tool(exec_description)
++        } else {
++            create_code_mode_tool(exec_description)
++        },
+         code_mode_nested_tool_specs,
+         catalog_format,
+--- a/core/src/client_common.rs
++++ b/core/src/client_common.rs
+@@ -1,4 +1,8 @@
++use crate::tools::code_mode::ExecFunctionArgs;
++use crate::tools::code_mode::PUBLIC_TOOL_NAME;
++use crate::tools::code_mode::uses_function_exec;
+ pub use codex_api::ResponseEvent;
+ use codex_model_provider_info::ModelProviderInfo;
++use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
+ use codex_protocol::error::CodexErr;
+ use codex_protocol::error::Result;
+@@ -10,7 +14,9 @@
+ use codex_protocol::models::ResponseItem;
+ use codex_protocol::openai_models::ModelInfo;
++use codex_protocol::openai_models::ToolMode;
+ use codex_tools::ToolSpec;
+ use futures::Stream;
+ use serde_json::Value;
++use std::collections::HashSet;
+ use std::pin::Pin;
+ use std::sync::Arc;
+@@ -69,6 +75,100 @@
+     ) -> Vec<ResponseItem> {
+         let mut input = self.input.clone();
++        if matches!(
++            model_info.tool_mode,
++            Some(ToolMode::CodeMode | ToolMode::CodeModeOnly)
++        ) {
++            let function_exec = uses_function_exec(model_info);
++            if function_exec && !model_info.use_responses_lite {
++                // This request declares the current tools at the top level.
++                input.retain(|item| !matches!(item, ResponseItem::AdditionalTools { .. }));
++            }
++            reencode_exec_history(&mut input, function_exec);
++        }
+         normalize_image_details(&mut input, model_info);
+         input
++    }
++}
++
++// Keep the call and output in the same encoding. Physical item IDs belong to their original type.
++fn reencode_exec_history(input: &mut [ResponseItem], function_exec: bool) {
++    let is_exec = |name: &str, namespace: Option<&str>| {
++        name == PUBLIC_TOOL_NAME
++            && matches!(namespace, None | Some("" | DEFAULT_FUNCTION_NAMESPACE))
++    };
++    let mut converted_calls = HashSet::new();
++    for item in input {
++        *item = match item {
++            ResponseItem::CustomToolCall {
++                call_id,
++                name,
++                namespace,
++                status,
++                input,
++                ..
++            } if function_exec && is_exec(name, namespace.as_deref()) => {
++                converted_calls.insert(call_id.clone());
++                ResponseItem::FunctionCall {
++                    id: None,
++                    encrypted_content: None,
++                    status: status.take(),
++                    call_id: std::mem::take(call_id),
++                    name: std::mem::take(name),
++                    namespace: None,
++                    arguments: serde_json::json!({ "code": input }).to_string(),
++                    encrypted_function_args: None,
++                    internal_chat_message_metadata_passthrough: None,
++                }
++            }
++            ResponseItem::FunctionCall {
++                call_id,
++                name,
++                namespace,
++                status,
++                arguments,
++                ..
++            } if !function_exec && is_exec(name, namespace.as_deref()) => {
++                let input = serde_json::from_str::<ExecFunctionArgs>(arguments)
++                    .map(|args| args.code)
++                    .unwrap_or_else(|_| std::mem::take(arguments));
++                converted_calls.insert(call_id.clone());
++                ResponseItem::CustomToolCall {
++                    id: None,
++                    encrypted_content: None,
++                    status: status.take(),
++                    call_id: std::mem::take(call_id),
++                    name: std::mem::take(name),
++                    namespace: None,
++                    input,
++                    internal_chat_message_metadata_passthrough: None,
++                }
++            }
++            ResponseItem::CustomToolCallOutput {
++                call_id, output, ..
++            } if function_exec && converted_calls.contains(call_id) => {
++                ResponseItem::FunctionCallOutput {
++                    id: None,
++                    call_id: Some(std::mem::take(call_id)),
++                    name: None,
++                    namespace: None,
++                    output: output.clone(),
++                    internal_chat_message_metadata_passthrough: None,
++                }
++            }
++            ResponseItem::FunctionCallOutput {
++                call_id: Some(call_id),
++                output,
++                ..
++            } if !function_exec && converted_calls.contains(call_id) => {
++                ResponseItem::CustomToolCallOutput {
++                    id: None,
++                    call_id: std::mem::take(call_id),
++                    name: None,
++                    output: output.clone(),
++                    internal_chat_message_metadata_passthrough: None,
++                }
++            }
++            _ => continue,
++        };
+     }
+ }
+--- a/core/src/client_common_tests.rs
++++ b/core/src/client_common_tests.rs
+@@ -276,3 +276,192 @@
+         Some("flex")
+     );
+ }
++
++fn exec_history_model(function_exec: bool, responses_lite: bool) -> ModelInfo {
++    let mut model = model_info_from_slug("gpt-5.4");
++    model.tool_mode = Some(ToolMode::CodeMode);
++    model.experimental_supported_tools = function_exec
++        .then(|| "exec_function".to_string())
++        .into_iter()
++        .collect();
++    model.use_responses_lite = responses_lite;
++    model
++}
++
++fn custom_exec_call(call_id: &str, code: &str, namespace: Option<&str>) -> ResponseItem {
++    ResponseItem::CustomToolCall {
++        id: None,
++        encrypted_content: None,
++        status: Some("completed".to_string()),
++        call_id: call_id.to_string(),
++        name: PUBLIC_TOOL_NAME.to_string(),
++        namespace: namespace.map(str::to_string),
++        input: code.to_string(),
++        internal_chat_message_metadata_passthrough: None,
++    }
++}
++
++fn function_exec_call(call_id: &str, arguments: &str) -> ResponseItem {
++    ResponseItem::FunctionCall {
++        id: None,
++        encrypted_content: None,
++        status: Some("completed".to_string()),
++        call_id: call_id.to_string(),
++        name: PUBLIC_TOOL_NAME.to_string(),
++        namespace: None,
++        arguments: arguments.to_string(),
++        encrypted_function_args: None,
++        internal_chat_message_metadata_passthrough: None,
++    }
++}
++
++fn custom_exec_output(call_id: &str, output: &str) -> ResponseItem {
++    ResponseItem::CustomToolCallOutput {
++        id: None,
++        call_id: call_id.to_string(),
++        name: None,
++        output: FunctionCallOutputPayload::from_text(output.to_string()),
++        internal_chat_message_metadata_passthrough: None,
++    }
++}
++
++fn function_exec_output(call_id: &str, output: &str) -> ResponseItem {
++    ResponseItem::FunctionCallOutput {
++        id: None,
++        call_id: Some(call_id.to_string()),
++        name: None,
++        namespace: None,
++        output: FunctionCallOutputPayload::from_text(output.to_string()),
++        internal_chat_message_metadata_passthrough: None,
++    }
++}
++
++fn additional_tools() -> ResponseItem {
++    ResponseItem::AdditionalTools {
++        id: None,
++        role: "tool".to_string(),
++        tools: Arc::from(vec![serde_json::json!({"name": "nested/tool"})]),
++    }
++}
++
++#[test]
++fn function_exec_history_converts_consecutive_custom_calls_and_outputs() {
++    let prompt = Prompt {
++        input: vec![
++            additional_tools(),
++            custom_exec_call("call-1", "return 1", None),
++            custom_exec_output("call-1", "first output"),
++            custom_exec_call("call-2", "return 2", Some(DEFAULT_FUNCTION_NAMESPACE)),
++            custom_exec_output("call-2", "second output"),
++        ],
++        ..Default::default()
++    };
++
++    let formatted = prompt.get_formatted_input_for_request(&exec_history_model(
++        /*function_exec*/ true, /*responses_lite*/ false,
++    ));
++
++    assert_eq!(formatted.len(), 4);
++    for (index, (call_id, code, output)) in [
++        ("call-1", "return 1", "first output"),
++        ("call-2", "return 2", "second output"),
++    ]
++    .into_iter()
++    .enumerate()
++    {
++        match &formatted[index * 2] {
++            ResponseItem::FunctionCall {
++                call_id: actual_id,
++                namespace: None,
++                arguments,
++                ..
++            } => {
++                assert_eq!(actual_id, call_id);
++                assert_eq!(
++                    serde_json::from_str::<serde_json::Value>(arguments).expect("arguments JSON"),
++                    serde_json::json!({"code": code})
++                );
++            }
++            other => panic!("expected function call, got {other:?}"),
++        }
++        match &formatted[index * 2 + 1] {
++            ResponseItem::FunctionCallOutput {
++                call_id: Some(actual_id),
++                output: actual_output,
++                ..
++            } => {
++                assert_eq!(actual_id, call_id);
++                assert_eq!(actual_output.text_content(), Some(output));
++            }
++            other => panic!("expected function output, got {other:?}"),
++        }
++    }
++    assert_eq!(prompt.input.len(), 5, "formatting must not mutate history");
++}
++
++#[test]
++fn custom_exec_history_preserves_invalid_arguments_and_missing_outputs() {
++    let prompt = Prompt {
++        input: vec![
++            additional_tools(),
++            function_exec_call("bad-json", "not-json"),
++            function_exec_output("bad-json", "error output"),
++            function_exec_call("missing-output", r#"{"code":"return 2"}"#),
++        ],
++        ..Default::default()
++    };
++
++    let formatted = prompt.get_formatted_input_for_request(&exec_history_model(
++        /*function_exec*/ false, /*responses_lite*/ false,
++    ));
++
++    assert!(matches!(formatted[0], ResponseItem::AdditionalTools { .. }));
++    assert_eq!(formatted.len(), 4, "missing outputs must not be fabricated");
++    match &formatted[1] {
++        ResponseItem::CustomToolCall { call_id, input, .. } => {
++            assert_eq!(call_id, "bad-json");
++            assert_eq!(input, "not-json");
++        }
++        other => panic!("expected custom call, got {other:?}"),
++    }
++    assert!(matches!(
++        &formatted[2],
++        ResponseItem::CustomToolCallOutput { call_id, .. } if call_id == "bad-json"
++    ));
++    match &formatted[3] {
++        ResponseItem::CustomToolCall { call_id, input, .. } => {
++            assert_eq!(call_id, "missing-output");
++            assert_eq!(input, "return 2");
++        }
++        other => panic!("expected custom call, got {other:?}"),
++    }
++}
++
++#[test]
++fn responses_lite_retains_additional_tools_and_exec_history_roundtrips() {
++    let original = vec![
++        additional_tools(),
++        custom_exec_call("roundtrip", "return 3", None),
++        custom_exec_output("roundtrip", "third output"),
++    ];
++    let function_prompt = Prompt {
++        input: original.clone(),
++        ..Default::default()
++    };
++    let function_history = function_prompt.get_formatted_input_for_request(&exec_history_model(
++        /*function_exec*/ true, /*responses_lite*/ true,
++    ));
++    assert!(matches!(
++        function_history[0],
++        ResponseItem::AdditionalTools { .. }
++    ));
++
++    let custom_prompt = Prompt {
++        input: function_history,
++        ..Default::default()
++    };
++    let roundtripped = custom_prompt.get_formatted_input_for_request(&exec_history_model(
++        /*function_exec*/ false, /*responses_lite*/ true,
++    ));
++    assert_eq!(roundtripped, original);
++}

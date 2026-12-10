@@ -14,8 +14,8 @@ test("trustPonytailHooks uses the installed Ponytail version", () => {
   assert.ok(trustBlock, "the Ponytail trust activation must be present");
   assert.match(
     trustBlock,
-    /\$\{pkgs\.llm-agents\.codex\}\/bin\/codex plugin list --json/u,
-    "the trust activation must query Codex's installed plugin list",
+    /\$\{pkgs\.master\.codex\}\/bin\/codex plugin list --marketplace \$\{lib\.escapeShellArg ponytailMarketplaceName\} --json/u,
+    "the trust activation must query only the Ponytail marketplace",
   );
   assert.match(
     trustBlock,

@@ -1,203 +1,54 @@
 # Codex model catalog generation.
 #
-# Projects locked Models.dev TOML files (canonical model metadata +
-# provider-specific limits/reasoning options) into Codex model catalog JSON,
-# and merges DeepSeek's official Codex catalog (which carries request-shape
-# metadata like freeform apply_patch and v2 multi-agent mode) into the
-# ChenIdeaCentre proxy catalog.
+# Three sources, merged into one catalog per provider:
+#   - GPT / OpenAI models: Codex's own bundled catalog
+#     (codex-rs/models-manager/models.json, read from the codex package source),
+#     so their parameters are the official ones and follow the codex version —
+#     this repository does not maintain a GPT model list.
+#   - Non-OpenAI models (MiniMax / Xiaomi MiMo / Kimi): projected automatically
+#     from the locked Models.dev v2 provider directories.  Nothing is
+#     hand-listed, so vendor models appear and disappear with a Models.dev
+#     update.
+#   - DeepSeek: its official Codex catalog, which carries request-shape
+#     metadata a generic Models.dev projection cannot infer (freeform
+#     apply_patch, v2 multi-agent mode, exact reasoning levels).
 #
 # Output: { catalogs } — store paths keyed by catalog name.
 
 { inputs, lib, pkgs }:
 
 let
-  # Read the locked Models.dev TOML files used by OpenCode. Canonical
-  # model metadata supplies limits/modalities; provider files supply
-  # provider-specific limits and reasoning_options.
+  modelsDevRoot = "${inputs.models-dev}";
   readModelsDev = relativePath:
-    builtins.fromTOML (builtins.readFile "${inputs.models-dev}/${relativePath}");
-  canonicalModel = modelId: readModelsDev "models/${modelId}.toml";
-  providerModel = providerId: modelId: readModelsDev "providers/${providerId}/models/${modelId}.toml";
-  providerOverlay = canonicalId: providerId: providerModelId:
-    lib.recursiveUpdate (canonicalModel canonicalId) (providerModel providerId providerModelId);
-  modelsDev = {
-    "openai/gpt-5.6-sol" = providerOverlay "openai/gpt-5.6-sol" "openai" "gpt-5.6-sol";
-    # Sub2API exposes this alias, while Models.dev stores its provider
-    # overlay against the GPT-5.6 Sol canonical model.
-    "openai/gpt-5.6" = providerOverlay "openai/gpt-5.6-sol" "openai" "gpt-5.6";
-    # Sub2API's automatic review alias has no Models.dev entry. Keep the
-    # provider-backed GPT-5.6 metadata as the explicit fallback and label the
-    # exception here instead of fabricating a new upstream model record.
-    "openai/codex-auto-review" = lib.recursiveUpdate (providerOverlay "openai/gpt-5.6-sol" "openai" "gpt-5.6-sol") {
-      name = "Codex Auto Review";
-      description = "Sub2API automatic code-review model";
-    };
-    "openai/gpt-5.6-terra" = providerOverlay "openai/gpt-5.6-terra" "openai" "gpt-5.6-terra";
-    "openai/gpt-5.6-luna" = providerOverlay "openai/gpt-5.6-luna" "openai" "gpt-5.6-luna";
-    # GPT-6 is a three-member series (Astra/Sol/Luna, mirroring GPT-5.6's
-    # Sol/Terra/Luna tiering).  Fast/Pro are experimental modes of each member
-    # on this endpoint (service_tier=priority / reasoning.mode=pro), not
-    # separate models, so the catalog lists the base members only — the same
-    # treatment as the GPT-5.6 series above.
-    "openai/gpt-6-astra" = providerOverlay "openai/gpt-6-astra" "openai" "gpt-6-astra";
-    "openai/gpt-6-sol" = providerOverlay "openai/gpt-6-sol" "openai" "gpt-6-sol";
-    "openai/gpt-6-luna" = providerOverlay "openai/gpt-6-luna" "openai" "gpt-6-luna";
-    "openai/gpt-5.5" = providerOverlay "openai/gpt-5.5" "openai" "gpt-5.5";
-    "openai/gpt-5.4" = providerOverlay "openai/gpt-5.4" "openai" "gpt-5.4";
-    "openai/gpt-5.4-mini" = providerOverlay "openai/gpt-5.4-mini" "openai" "gpt-5.4-mini";
-    # GPT-5.3 Codex Spark 已由 OpenAI 下架（models.dev 删除其 provider
-    # overlay，Sub2API 路由也不再提供），故不再登记。
-    "openai/gpt-5.2" = providerOverlay "openai/gpt-5.2" "openai" "gpt-5.2";
-    # models.dev renamed the "kimi-for-coding" provider to "kimi-code-plan-cn"
-    # (same model file names); catalog keys stay unchanged.
-    "moonshotai/kimi-k3" = providerOverlay "moonshotai/kimi-k3" "kimi-code-plan-cn" "k3";
-    "moonshotai/kimi-for-coding/k3-256k" = providerOverlay "moonshotai/kimi-k3" "kimi-code-plan-cn" "k3-256k";
-    "moonshotai/kimi-k2.7-code" = providerOverlay "moonshotai/kimi-k2.7-code" "kimi-code-plan-cn" "kimi-for-coding";
-    "moonshotai/kimi-k2.7-code-highspeed" = providerOverlay "moonshotai/kimi-k2.7-code-highspeed" "kimi-code-plan-cn" "kimi-for-coding-highspeed";
-    "deepseek/deepseek-v4-flash" = providerOverlay "deepseek/deepseek-v4-flash" "deepseek" "deepseek-v4-flash";
-    "deepseek/deepseek-v4-pro" = providerOverlay "deepseek/deepseek-v4-pro" "deepseek" "deepseek-v4-pro";
-    "xiaomi/mimo-v2.6-pro" = providerOverlay "xiaomi/mimo-v2.6-pro" "xiaomi-token-plan-cn" "mimo-v2.6-pro";
-    "xiaomi/mimo-v2.6-flash" = providerOverlay "xiaomi/mimo-v2.6-flash" "xiaomi-token-plan-cn" "mimo-v2.6-flash";
-    # MiMo v2.5 / v2.5-pro 对话模型已由小米下架（token-plan 端点与 Sub2API
-    # 路由的模型列表都不再提供），models.dev 也删掉了对应的 provider
-    # overlay，故不再登记；v2.5 的 ASR/TTS 系列仍在端点上，保留。
-    # MiniMax models exposed by the ChenIdeaCentre Sub2API route.  The
-    # provider overlays preserve the empty reasoning_options declared by
-    # models.dev instead of inventing effort levels.  Sub2API's
-    # MiniMax-M2.1-highspeed alias is projected onto the closest M2.1 entry
-    # because models.dev has no separate highspeed metadata for it.
-    "minimax/MiniMax-M2" = providerOverlay "minimax/MiniMax-M2" "minimax" "MiniMax-M2";
-    "minimax/MiniMax-M2.1" = providerOverlay "minimax/MiniMax-M2.1" "minimax" "MiniMax-M2.1";
-    "minimax/MiniMax-M2.1-highspeed" = providerOverlay "minimax/MiniMax-M2.1" "minimax" "MiniMax-M2.1";
-    "minimax/MiniMax-M2.5" = providerOverlay "minimax/MiniMax-M2.5" "minimax" "MiniMax-M2.5";
-    "minimax/MiniMax-M2.5-highspeed" = providerOverlay "minimax/MiniMax-M2.5-highspeed" "minimax" "MiniMax-M2.5-highspeed";
-    "minimax/MiniMax-M2.7" = providerOverlay "minimax/MiniMax-M2.7" "minimax" "MiniMax-M2.7";
-    "minimax/MiniMax-M2.7-highspeed" = providerOverlay "minimax/MiniMax-M2.7-highspeed" "minimax" "MiniMax-M2.7-highspeed";
-    "minimax/MiniMax-M3" = providerOverlay "minimax/MiniMax-M3" "minimax" "MiniMax-M3";
-    "openai/gpt-image-2" = providerOverlay "openai/gpt-image-2" "openai" "gpt-image-2";
-    # MiMo speech models are provider-only entries in models.dev.  The ASR
-    # alias is not present in the locked snapshot, so its boundary metadata is
-    # declared explicitly and conservatively.
-    "xiaomi/mimo-v2.5-asr" = {
-      name = "MiMo-V2.5-ASR";
-      description = "MiMo V2.5 automatic speech recognition model";
-      reasoning_options = [ ];
-      limit = { context = 8192; input = 8192; output = 8192; };
-      modalities = { input = [ "audio" ]; output = [ "text" ]; };
-    };
-    # MiMo speech models: provider overlays merged onto their canonical
-    # models/ base entries (schema 2 keeps limit/modalities in the base).
-    "xiaomi/mimo-v2.5-tts" = providerOverlay "xiaomi/mimo-v2.5-tts" "xiaomi-token-plan-cn" "mimo-v2.5-tts";
-    "xiaomi/mimo-v2.5-tts-voiceclone" = providerOverlay "xiaomi/mimo-v2.5-tts-voiceclone" "xiaomi-token-plan-cn" "mimo-v2.5-tts-voiceclone";
-    "xiaomi/mimo-v2.5-tts-voicedesign" = providerOverlay "xiaomi/mimo-v2.5-tts-voicedesign" "xiaomi-token-plan-cn" "mimo-v2.5-tts-voicedesign";
-  };
-  mkModel = spec:
+    builtins.fromTOML (builtins.readFile "${modelsDevRoot}/${relativePath}");
+  canonicalModel = canonicalId: readModelsDev "models/${canonicalId}.toml";
+  providerModel = providerId: modelId:
+    readModelsDev "providers/${providerId}/models/${modelId}.toml";
+  # Models.dev v2: a provider file either points at a canonical lab model through
+  # `base_model`, or carries the full definition itself (first-party labs such as
+  # MiniMax).  Provider fields win over canonical ones.
+  mergedModel = providerId: modelId:
     let
-      modelData = builtins.getAttr spec.modelsDevId modelsDev;
-      modelName = spec.displayName or spec.slug;
-      reasoningOptions = modelData.reasoning_options or [ ];
-      effortOption = lib.findFirst (option: option.type == "effort") null reasoningOptions;
-      toggleOption = lib.findFirst (option: option.type == "toggle") null reasoningOptions;
-      # Codex has no separate toggle field. Represent a toggle-only
-      # provider as the closest two-state effort list, but do not invent
-      # controls for models.dev entries that declare no options at all.
-      levels =
-        spec.reasoningLevels or
-          (if effortOption != null then effortOption.values else if toggleOption != null then [ "none" "high" ] else [ ]);
-      modelContextWindow = modelData.limit.input or modelData.limit.context;
-      modelModalities = lib.filter (modality: lib.elem modality [ "text" "image" "audio" ]) modelData.modalities.input;
+      provider = providerModel providerId modelId;
     in
-    {
-      slug = spec.slug;
-      display_name = modelName;
-      description = spec.description or (modelData.description or "${modelName} via the configured provider");
-      base_instructions = spec.baseInstructions or baseInstructions;
-      supported_reasoning_levels = map (effort: {
-        inherit effort;
-        description = lib.attrByPath [ effort ] "Reasoning effort: ${effort}" reasoningDescriptions;
-      }) levels;
-      shell_type = "shell_command";
-      visibility = "list";
-      supported_in_api = true;
-      priority = spec.priority or 1000;
-      additional_speed_tiers = [ ];
-      service_tiers = [ ];
-      support_verbosity = spec.supportVerbosity or false;
-      include_skills_usage_instructions = false;
-      include_plugin_usage_instructions = true;
-      include_apps_usage_instructions = true;
-      supports_reasoning_summary_parameter = false;
-      default_reasoning_summary = "none";
-      truncation_policy = {
-        mode = "bytes";
-        limit = 10000;
-      };
-      supports_image_detail_original = false;
-      context_window = modelContextWindow;
-      max_context_window = modelData.limit.context;
-      effective_context_window_percent = 95;
-      experimental_supported_tools = [ ];
-      input_modalities = modelModalities;
-      supports_search_tool = spec.supportsSearchTool or false;
-      use_responses_lite = false;
-      tool_mode = spec.toolMode or "code_mode_only";
-    }
-    // lib.optionalAttrs (levels != [ ]) {
-      default_reasoning_level = spec.defaultReasoningLevel or (builtins.elemAt levels ((builtins.length levels) - 1));
-    }
-    # Newer Desktop builds may consume this optional capability field;
-    # older Codex CLI readers ignore unknown model metadata. The field is
-    # emitted only for providers that document parallel tool calls.
-    // lib.optionalAttrs (spec ? supportsParallelToolCalls) {
-      supports_parallel_tool_calls = spec.supportsParallelToolCalls;
-    }
-    ;
-  modelSpecs = {
-    proxy = [
-      { slug = "gpt-5.6-sol"; modelsDevId = "openai/gpt-5.6-sol"; displayName = "GPT-5.6 Sol"; supportsSearchTool = true; supportVerbosity = true; priority = 1; }
-      { slug = "gpt-5.6"; modelsDevId = "openai/gpt-5.6"; displayName = "GPT-5.6"; supportsSearchTool = true; supportVerbosity = true; priority = 4; }
-      { slug = "gpt-5.6-terra"; modelsDevId = "openai/gpt-5.6-terra"; displayName = "GPT-5.6 Terra"; supportsSearchTool = true; supportVerbosity = true; priority = 2; }
-      { slug = "gpt-5.6-luna"; modelsDevId = "openai/gpt-5.6-luna"; displayName = "GPT-5.6 Luna"; supportsSearchTool = true; supportVerbosity = true; priority = 3; }
-      { slug = "gpt-6-astra"; modelsDevId = "openai/gpt-6-astra"; displayName = "GPT-6 Astra"; supportsSearchTool = true; supportVerbosity = true; priority = 5; }
-      { slug = "gpt-6-sol"; modelsDevId = "openai/gpt-6-sol"; displayName = "GPT-6 Sol"; supportsSearchTool = true; supportVerbosity = true; priority = 6; }
-      { slug = "gpt-6-luna"; modelsDevId = "openai/gpt-6-luna"; displayName = "GPT-6 Luna"; supportsSearchTool = true; supportVerbosity = true; priority = 7; }
-      { slug = "codex-auto-review"; modelsDevId = "openai/codex-auto-review"; displayName = "Codex Auto Review"; priority = 8; }
-      { slug = "gpt-5.5"; modelsDevId = "openai/gpt-5.5"; displayName = "GPT-5.5"; supportVerbosity = true; priority = 9; }
-      { slug = "gpt-5.4"; modelsDevId = "openai/gpt-5.4"; displayName = "GPT-5.4"; supportVerbosity = true; priority = 16; }
-      { slug = "gpt-5.4-mini"; modelsDevId = "openai/gpt-5.4-mini"; displayName = "GPT-5.4 Mini"; priority = 23; }
-      { slug = "gpt-5.2"; modelsDevId = "openai/gpt-5.2"; displayName = "GPT-5.2"; priority = 29; }
-      { slug = "gpt-image-2"; modelsDevId = "openai/gpt-image-2"; displayName = "GPT-Image-2"; toolMode = "direct"; priority = 42; }
-      { slug = "MiniMax-M2"; modelsDevId = "minimax/MiniMax-M2"; displayName = "MiniMax M2"; priority = 200; }
-      { slug = "MiniMax-M2.1"; modelsDevId = "minimax/MiniMax-M2.1"; displayName = "MiniMax M2.1"; priority = 201; }
-      { slug = "MiniMax-M2.1-highspeed"; modelsDevId = "minimax/MiniMax-M2.1-highspeed"; displayName = "MiniMax M2.1 HighSpeed"; priority = 202; }
-      { slug = "MiniMax-M2.5"; modelsDevId = "minimax/MiniMax-M2.5"; displayName = "MiniMax M2.5"; priority = 203; }
-      { slug = "MiniMax-M2.5-highspeed"; modelsDevId = "minimax/MiniMax-M2.5-highspeed"; displayName = "MiniMax M2.5 HighSpeed"; priority = 204; }
-      { slug = "MiniMax-M2.7"; modelsDevId = "minimax/MiniMax-M2.7"; displayName = "MiniMax M2.7"; priority = 205; }
-      { slug = "MiniMax-M2.7-highspeed"; modelsDevId = "minimax/MiniMax-M2.7-highspeed"; displayName = "MiniMax M2.7 HighSpeed"; priority = 206; }
-      { slug = "MiniMax-M3"; modelsDevId = "minimax/MiniMax-M3"; displayName = "MiniMax M3"; supportsParallelToolCalls = true; priority = 207; }
-      { slug = "mimo-v2.6-pro"; modelsDevId = "xiaomi/mimo-v2.6-pro"; displayName = "MiMo V2.6 Pro"; priority = 298; }
-      { slug = "mimo-v2.6-flash"; modelsDevId = "xiaomi/mimo-v2.6-flash"; displayName = "MiMo V2.6 Flash"; priority = 299; }
-      { slug = "mimo-v2.5-asr"; modelsDevId = "xiaomi/mimo-v2.5-asr"; displayName = "MiMo V2.5 ASR"; toolMode = "direct"; priority = 302; }
-      { slug = "mimo-v2.5-tts"; modelsDevId = "xiaomi/mimo-v2.5-tts"; displayName = "MiMo V2.5 TTS"; toolMode = "direct"; priority = 303; }
-      { slug = "mimo-v2.5-tts-voiceclone"; modelsDevId = "xiaomi/mimo-v2.5-tts-voiceclone"; displayName = "MiMo V2.5 TTS VoiceClone"; toolMode = "direct"; priority = 304; }
-      { slug = "mimo-v2.5-tts-voicedesign"; modelsDevId = "xiaomi/mimo-v2.5-tts-voicedesign"; displayName = "MiMo V2.5 TTS VoiceDesign"; toolMode = "direct"; priority = 305; }
-      { slug = "k3"; modelsDevId = "moonshotai/kimi-k3"; displayName = "Kimi K3"; defaultReasoningLevel = "high"; priority = 100; }
-      { slug = "k3-256k"; modelsDevId = "moonshotai/kimi-for-coding/k3-256k"; displayName = "Kimi K3 256K"; defaultReasoningLevel = "high"; priority = 101; }
-      { slug = "kimi-for-coding"; modelsDevId = "moonshotai/kimi-k2.7-code"; displayName = "Kimi For Coding"; priority = 102; }
-      { slug = "kimi-for-coding-highspeed"; modelsDevId = "moonshotai/kimi-k2.7-code-highspeed"; displayName = "Kimi For Coding HighSpeed"; priority = 103; }
-      { slug = "deepseek-v4-flash"; modelsDevId = "deepseek/deepseek-v4-flash"; displayName = "DeepSeek V4 Flash"; priority = 110; }
-      { slug = "deepseek-v4-pro"; modelsDevId = "deepseek/deepseek-v4-pro"; displayName = "DeepSeek V4 Pro"; priority = 112; }
-    ];
-    xiaomi = [
-      { slug = "mimo-v2.6-pro"; modelsDevId = "xiaomi/mimo-v2.6-pro"; displayName = "MiMo V2.6 Pro"; baseInstructions = "You are MiMo, an AI assistant developed by Xiaomi."; priority = 1; }
-      { slug = "mimo-v2.6-flash"; modelsDevId = "xiaomi/mimo-v2.6-flash"; displayName = "MiMo V2.6 Flash"; baseInstructions = "You are MiMo, an AI assistant developed by Xiaomi."; priority = 2; }
-    ];
-    minimax = [
-      { slug = "MiniMax-M3"; modelsDevId = "minimax/MiniMax-M3"; displayName = "MiniMax M3"; baseInstructions = "You are Codex, a coding agent based on MiniMax-M3."; supportsParallelToolCalls = true; priority = 1; }
-    ];
-  };
+    if provider ? base_model
+    then lib.recursiveUpdate (canonicalModel provider.base_model) provider
+    else provider;
 
-  baseInstructions =
+  providerModelIds = providerId:
+    map (name: lib.removeSuffix ".toml" name) (lib.attrNames (lib.filterAttrs
+      (name: type: type == "regular" && lib.hasSuffix ".toml" name)
+      (builtins.readDir "${modelsDevRoot}/providers/${providerId}/models")));
+
+  # Codex can only drive chat models that accept tool calls and declare a context
+  # window.  Everything else in a provider directory (speech / transcription /
+  # image / video, tool-less or limit-less entries) is skipped.
+  isCodexModel = data:
+    (data.type or "chat") == "chat"
+    && lib.attrByPath [ "capabilities" "tools" "supported" ] true data
+    && lib.attrByPath [ "limit" "context" ] null data != null;
+
+  defaultBaseInstructions =
     "You are Codex, a coding agent. You and the user share the same workspace and collaborate to achieve the user's goals.";
   reasoningDescriptions = {
     none = "Disable Thinking";
@@ -210,9 +61,185 @@ let
     ultra = "Ultra reasoning depth";
   };
 
-  models = lib.mapAttrs (_: specs: map mkModel specs) modelSpecs;
+  mkModel = { slug, data, priority, baseInstructions, experimentalTools }:
+    let
+      modelName = data.name or slug;
+      # Models.dev v2 keeps reasoning metadata under capabilities.reasoning:
+      # either an explicit effort list, or a thinking toggle (mapped to the
+      # closest two-state effort list — Codex has no separate toggle field).
+      reasoning = lib.attrByPath [ "capabilities" "reasoning" ] { } data;
+      effortLevels = lib.filter (effort: effort != "") (reasoning.effort or [ ]);
+      levels =
+        if effortLevels != [ ] then effortLevels
+        else if reasoning.toggle or false then [ "none" "high" ]
+        else [ ];
+      declaredDefault = reasoning.default or { };
+      declaredLevel =
+        if (declaredDefault.type or "") == "effort" then declaredDefault.value or null
+        else if (declaredDefault.type or "") == "toggle" then
+          (if declaredDefault.value or false then "high" else "none")
+        else null;
+      defaultLevel =
+        if declaredLevel != null && lib.elem declaredLevel levels then declaredLevel
+        else if levels != [ ] then lib.last levels
+        else null;
+      contextWindow = data.limit.context;
+      # Models.dev lists MIME types; Codex accepts only text / image / audio.
+      rawModalities = lib.concatMap
+        (modality:
+          if modality == "text" then [ "text" ]
+          else if lib.hasPrefix "image/" modality then [ "image" ]
+          else if lib.hasPrefix "audio/" modality then [ "audio" ]
+          else [ ])
+        (lib.attrByPath [ "modalities" "input" ] [ "text" ] data);
+      inputModalities = lib.unique (
+        if lib.elem "text" rawModalities
+        then [ "text" ] ++ lib.filter (modality: modality != "text") rawModalities
+        else rawModalities
+      );
+    in
+    {
+      slug = slug;
+      display_name = modelName;
+      description = data.description or "${modelName} via the configured provider";
+      base_instructions = baseInstructions;
+      supported_reasoning_levels = map (effort: {
+        inherit effort;
+        description = lib.attrByPath [ effort ] "Reasoning effort: ${effort}" reasoningDescriptions;
+      }) levels;
+      shell_type = "shell_command";
+      visibility = "list";
+      supported_in_api = true;
+      priority = priority;
+      additional_speed_tiers = [ ];
+      service_tiers = [ ];
+      support_verbosity = false;
+      include_skills_usage_instructions = false;
+      include_plugin_usage_instructions = true;
+      include_apps_usage_instructions = true;
+      supports_reasoning_summary_parameter = false;
+      default_reasoning_summary = "none";
+      truncation_policy = {
+        mode = "bytes";
+        limit = 10000;
+      };
+      supports_image_detail_original = false;
+      context_window = contextWindow;
+      max_context_window = contextWindow;
+      effective_context_window_percent = 95;
+      experimental_supported_tools = experimentalTools;
+      input_modalities = inputModalities;
+      supports_search_tool = false;
+      use_responses_lite = false;
+      tool_mode = "code_mode_only";
+    }
+    // lib.optionalAttrs (defaultLevel != null) {
+      default_reasoning_level = defaultLevel;
+    };
+
+  # One Models.dev provider directory → Codex entries.  Order: models still on
+  # sale first, then newest release first, then slug — so both the picker order
+  # and Codex's implicit default model follow Models.dev without any
+  # hand-written priority.
+  providerModels = source:
+    let
+      candidates = map
+        (modelId:
+          let
+            data = mergedModel source.provider modelId;
+          in
+          {
+            inherit modelId data;
+            deprecated = (data.status or "") == "deprecated";
+            releaseDate = data.release_date or "";
+          })
+        (providerModelIds source.provider);
+      usable = lib.filter (candidate: isCodexModel candidate.data) candidates;
+      ordered = lib.sort
+        (a: b:
+          if a.deprecated != b.deprecated then !a.deprecated && b.deprecated
+          else if a.releaseDate != b.releaseDate then a.releaseDate > b.releaseDate
+          else a.modelId < b.modelId)
+        usable;
+    in
+    lib.imap0
+      (index: candidate: mkModel {
+        slug = candidate.modelId;
+        data = candidate.data;
+        priority = source.basePriority + index;
+        baseInstructions = source.baseInstructions or defaultBaseInstructions;
+        experimentalTools = source.experimentalTools or [ ];
+      })
+      ordered;
+
+  # Provider directories matching the endpoints configured in config.nix.
+  # basePriority only fixes the relative order between vendors; inside a
+  # provider the order comes from Models.dev (see providerModels).
+  providerSources = {
+    kimi = {
+      provider = "kimi-code-plan-cn";
+      basePriority = 100;
+      # The proxy route accepts exec as a function with JSON arguments.
+      experimentalTools = [ "exec_function" ];
+    };
+    minimax = {
+      provider = "minimax";
+      basePriority = 200;
+      baseInstructions = "You are Codex, a coding agent based on MiniMax.";
+    };
+    xiaomi = {
+      provider = "xiaomi-token-plan-cn";
+      basePriority = 300;
+      baseInstructions = "You are MiMo, an AI assistant developed by Xiaomi.";
+    };
+  };
+
+  # Sub2API still routes a slug that Models.dev does not list; derive it from the
+  # closest generated entry so its parameters keep following Models.dev.
+  proxyOnlyAliases = [
+    { slug = "MiniMax-M2.1-highspeed"; from = "MiniMax-M2.1"; displayName = "MiniMax M2.1 HighSpeed"; }
+  ];
+  aliasModels = base:
+    lib.filter (model: model != null) (map
+      (alias:
+        let
+          source = lib.findFirst (model: model.slug == alias.from) null base;
+        in
+        if source == null then null
+        else source // { slug = alias.slug; display_name = alias.displayName; })
+      proxyOnlyAliases);
+
+  minimaxModels = providerModels providerSources.minimax;
+  xiaomiModels = providerModels providerSources.xiaomi;
+  models = {
+    # DeepSeek is absent on purpose: the proxy catalog replaces every
+    # `deepseek-*` entry with DeepSeek's official Codex catalog below.
+    proxy =
+      providerModels providerSources.kimi
+      ++ minimaxModels
+      ++ aliasModels minimaxModels
+      ++ xiaomiModels;
+    xiaomi = xiaomiModels;
+    minimax = minimaxModels;
+  };
+
+  # GPT / OpenAI 模型：直接用 **Codex 自带的官方目录**（codex-rs/models-manager/models.json）。
+  # 参数（context_window、reasoning levels、service tiers、prefer_websockets、
+  # auto_compact_token_limit、comp_hash 等）全部是官方值，随 codex 包版本自动更新，
+  # 本仓库不再手写维护 GPT 列表。
+  codexBundledModels =
+    (builtins.fromJSON (builtins.readFile "${pkgs.master.codex.src}/codex-rs/models-manager/models.json")).models;
+  # Sub2API 侧仍暴露 `gpt-5.6` 这个别名（官方目录只有 gpt-5.6-sol）：从官方条目派生
+  # 一条，参数随之更新，无需单独维护。
+  sub2apiGptAlias =
+    let
+      sol = lib.findFirst (m: m.slug == "gpt-5.6-sol") null codexBundledModels;
+    in
+    if sol == null then [ ] else [ (sol // { slug = "gpt-5.6"; display_name = "GPT-5.6"; }) ];
+  # 同一个供应商（ChenIdeaCentre 代理）下 GPT 与非 GPT 共用一个目录：官方 GPT 条目 +
+  # Models.dev 投影出的非 OpenAI 条目，因此不需要切 profile / 切供应商。
   proxyCatalogBase = pkgs.writeText "codex-model-catalog-proxy-base.json"
-    (builtins.toJSON { models = models.proxy; });
+    (builtins.toJSON { models = codexBundledModels ++ sub2apiGptAlias ++ models.proxy; });
   # DeepSeek's official Codex catalog carries request-shape metadata that
   # a generic models.dev projection cannot infer, including freeform
   # apply_patch, v2 multi-agent mode, and the exact reasoning levels.

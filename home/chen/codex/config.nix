@@ -37,7 +37,7 @@ let
   };
   toml = pkgs.formats.toml { };
   profiles = {
-    "openai-proxy" = { model_provider = "ChenIdeaCentre"; model = "gpt-5.6-sol"; model_reasoning_effort = "max"; model_catalog_json = catalogs.proxy; };
+    "openai-proxy" = { model_provider = "ChenIdeaCentre"; model_reasoning_effort = "max"; model_catalog_json = catalogs.proxy; };
     deepseek = { model_provider = "deepseek"; model = "deepseek-flash"; model_reasoning_effort = "high"; model_catalog_json = catalogs.deepseek; };
     xiaomi = { model_provider = "xiaomi"; model = "mimo-v2.6-pro"; model_reasoning_effort = "high"; model_catalog_json = catalogs.xiaomi; };
     minimax = { model_provider = "minimax"; model = "MiniMax-M3"; model_reasoning_effort = "high"; model_catalog_json = catalogs.minimax; };
@@ -49,26 +49,33 @@ let
 
   staticConfig = {
     model_provider = "ChenIdeaCentre";
-    model = "gpt-5.6-sol";
+    # 不写 model / review_model：codex 会从生效目录里按 priority 升序取第一个
+    # visibility = "list" 的模型作为默认（当前是官方目录排第一的 gpt-6.2-sol），
+    # review_model 缺省回退到当前生效模型。默认模型因此随 codex 官方目录自动更新，
+    # 本仓库不再手写模型名。
     model_catalog_json = catalogs.proxy;
-    review_model = "gpt-5.6-sol";
-    model_context_window = 922000;
-    model_supports_reasoning_summaries = true;
-    model_reasoning_effort = "max";
+    # 不再静态覆盖 model_context_window / model_supports_reasoning_summaries：
+    # GPT 条目现在来自 Codex 官方目录（见 catalog.nix 的 codexBundledModels），
+    # 让官方参数生效。
+    model_reasoning_effort = "xhigh";
     personality = "pragmatic";
-    disable_response_storage = true;
-    network_access = "enabled";
-    windows_wsl_setup_acknowledged = true;
+    # 已移除三个 codex 0.174.0 不认识的键（`codex doctor` 会报 "ignoring N
+    # unrecognized configuration settings"）：
+    #   disable_response_storage        — 响应存储由 codex 固定为 store = false，无需配置
+    #   network_access                  — 顶层无效；网络开关是下面的 sandbox_workspace_write.network_access
+    #   windows_wsl_setup_acknowledged  — Windows/WSL 专用，Linux 上无意义
     cli_auth_credentials_store = "file";
-    sandbox_mode = "workspace-write";
-    web_search = "disabled";
+    sandbox_mode = "danger-full-access";
+    web_search = "live";
     model_verbosity = "high";
     model_reasoning_summary = "detailed";
     model_providers = providers;
 
     sandbox_workspace_write = { network_access = true; };
     features = {
-      multi_agent = true;
+      # 不写 `multi_agent`：该键已弃用，codex 启动时会打印弃用警告。它对应的 Collab
+      # 特性默认即为 true，而目录里声明 multi_agent_version = "v2" 的模型本来就走 V2
+      # 运行时，所以删掉它不改变行为。
       plugin_hooks = true;
       goals = true;
       js_repl = false;
@@ -83,15 +90,40 @@ let
       followUpQueueMode = "steer";
       localeOverride = "zh-CN";
       preventSleepWhileRunning = true;
+      autoArchiveAfterDays = 30;
+      "default-workspace-full-view" = true;
       "show-context-window-usage" = true;
-      "enabled-reasoning-efforts" = [ "low" "medium" "high" "xhigh" "ultra" "max" ];
+      "enabled-reasoning-efforts" = [ "low" "medium" "high" "xhigh" "ultra" "max" "none" ];
+      "browser-show-full-url" = true;
+      "external-agent-import-sync-enabled" = true;
+      "notifications-turn-mode" = "always";
+      "toys-confetti-enabled" = true;
       "avatar-overlay-mascot-width-px" = 80;
+      selected-avatar-id = "dewey";
       "open-link-in-target-preference" = "external-browser";
       "open-local-url-in-target-preference" = "external-browser";
       "git-pull-request-merge-method" = "merge";
+      reviewDelivery = "detached";
+      usePointerCursors = true;
       codeFontSize = 20;
       sansFontSize = 16;
+      pagesFontSize = 16;
       appearanceTheme = "light";
+      appearanceDiffMarkerStyle = "symbols";
+      appearanceLightChromeTheme = {
+        accent = "#339cff";
+        accentSource = "chatgpt";
+        contrast = 45;
+        fonts.ui = ''"Ubuntu Mono"'';
+        ink = "#1a1c1f";
+        opaqueWindows = false;
+        semanticColors = {
+          diffAdded = "#00a240";
+          diffRemoved = "#ba2623";
+          skill = "#924ff7";
+        };
+        surface = "#ffffff";
+      };
     };
     memories = {
       generate_memories = true;
@@ -123,7 +155,7 @@ let
         BROWSER_USE_CODEX_APP_BUILD_FLAVOR = "prod";
         BROWSER_USE_CODEX_APP_VERSION = codexAppVersion;
         NODE_REPL_TRUSTED_SERVICES = "{\"browser\":\"${codexBrowserService}\",\"sky\":\"@oai/sky/service\"}";
-        CODEX_CLI_PATH = "${pkgs.llm-agents.codex}/bin/codex";
+        CODEX_CLI_PATH = "${pkgs.master.codex}/bin/codex";
       };
     };
     mcp_servers.konnect = {

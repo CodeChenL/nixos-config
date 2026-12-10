@@ -25,10 +25,8 @@
     # 稳定通道 26.11 的 opencode 本身已是 v2（2.3.0），两者 bin/opencode 同名冲突，
     # 必须替换而非并存；opencode2 是给旧脚本留的兼容入口。
     opencode-v2
-    # codex CLI：nixpkgs master，不打补丁（见 overlays/default.nix 的 llm-agents）。
-    # 桌面内置 CLI、node_repl 的 CODEX_CLI_PATH、omo/ponytail 插件安装都用同一个包，
-    # 不再装未打补丁的 unstable.codex。
-    pkgs.llm-agents.codex
+    # 与桌面、node_repl 和插件安装统一使用 nixpkgs master 的 Codex。
+    pkgs.master.codex
     pkgs.llm-agents.dsh
     poppler-utils
     qpdf

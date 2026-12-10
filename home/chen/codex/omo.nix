@@ -79,8 +79,8 @@ let
         printf '%s\n' "Would run: codex plugin add omo@sisyphuslabs"
       else
         export PATH=${lib.escapeShellArg (lib.makeBinPath [ pkgs.git ])}:$PATH
-        ${pkgs.llm-agents.codex}/bin/codex plugin marketplace upgrade sisyphuslabs
-        ${pkgs.llm-agents.codex}/bin/codex plugin add omo@sisyphuslabs
+        ${pkgs.master.codex}/bin/codex plugin marketplace upgrade sisyphuslabs
+        ${pkgs.master.codex}/bin/codex plugin add omo@sisyphuslabs
       fi
     '';
 

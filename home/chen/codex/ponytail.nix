@@ -30,9 +30,9 @@ let
       else
         export PATH=${lib.escapeShellArg (lib.makeBinPath [ pkgs.git ])}:$PATH
         if [ ! -f "$HOME/.codex/.tmp/marketplaces/${ponytailMarketplaceName}/.codex-plugin/plugin.json" ]; then
-          ${pkgs.llm-agents.codex}/bin/codex plugin marketplace add DietrichGebert/ponytail --ref main
+          ${pkgs.master.codex}/bin/codex plugin marketplace add DietrichGebert/ponytail --ref main
         fi
-        ${pkgs.llm-agents.codex}/bin/codex plugin add ${ponytailPluginId}
+        ${pkgs.master.codex}/bin/codex plugin add ${ponytailPluginId}
       fi
     '';
 
@@ -40,8 +40,9 @@ let
       if [ -n "$DRY_RUN_CMD" ]; then
         printf '%s\n' "Would trust Ponytail hooks for the installed marketplace revision"
       else
+        # Scope the lookup to the installed marketplace to skip the remote catalog.
         PLUGIN_VERSION="$(
-          ${pkgs.llm-agents.codex}/bin/codex plugin list --json |
+          ${pkgs.master.codex}/bin/codex plugin list --marketplace ${lib.escapeShellArg ponytailMarketplaceName} --json |
             ${pkgs.jq}/bin/jq -er --arg pluginId ${lib.escapeShellArg ponytailPluginId} '
               [.installed[] | select(.pluginId == $pluginId and .installed == true and (.version | type) == "string" and (.version | length) > 0)]
               | if length == 1 then .[0].version else error("expected exactly one installed plugin: \($pluginId)") end
