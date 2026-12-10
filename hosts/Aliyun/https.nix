@@ -139,6 +139,7 @@ in
 
   services.nginx = {
     enable = true;
+    clientMaxBodySize = "64m";
     recommendedProxySettings = true;
 
     # 443 上按 SNI 分流（仅 TLS 入口：无 SNI 的明文流量落入 web 后端即被 TLS 拒绝）：
