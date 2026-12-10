@@ -6,12 +6,7 @@ let
   apiKeyUltraGatesScript = ./api-key-ultra-gates.js;
   bundleSourceMapScript = ./bundle-source-map.js;
   dreamSkinPatchScript = ./dreamskin-patch.js;
-  dreamSkinSource = final.fetchFromGitHub {
-    owner = "Fei-Away";
-    repo = "Codex-Dream-Skin";
-    rev = "e0341de41e3a4490194bf1fa3e7f3735ed6103df";
-    hash = "sha256-nrE3Zs9huPrpx52eYUpwcxKKnoywj6Ckjc3J/unVOxA=";
-  };
+  dreamSkinSource = import ./dreamskin-source.nix final.fetchFromGitHub;
 in
 # Desktop-only API-key UI patch. The provider still owns the actual
 # service-tier/reasoning semantics; this package only exposes the controls.

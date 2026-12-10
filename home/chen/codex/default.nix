@@ -31,7 +31,7 @@ let
   # 及其 browser/scripts/browser-service.mjs），只缺社区版专属的
   # mcp-helper-reaper hook —— desktop-hooks.nix 检测到脚本不存在会自动跳过。
   # 范围沿用原社区版的 x86_64-only（codexDesktopEnabled）。
-  chatgptPackage = pkgs.master.chatgpt;
+  chatgptPackage = import ./chatgpt-dreamskin.nix { inherit pkgs; };
   codexDesktopEnabled = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
 
   codexDesktopResources = "${chatgptPackage}/lib/chatgpt/resources";
@@ -44,7 +44,7 @@ let
   codexCatalog = import ./catalog.nix { inherit inputs lib pkgs; };
   omo = import ./omo.nix { inherit lib pkgs; enable = enableOmo; };
   ponytail = import ./ponytail.nix { inherit lib pkgs; enable = enablePonytail; };
-  desktopHooks = import ./desktop-hooks.nix { inherit lib pkgs; };
+  desktopHooks = import ./desktop-hooks.nix { inherit lib pkgs chatgptPackage; };
   codexConfig = import ./config.nix {
     inherit lib pkgs config;
     catalogs = codexCatalog.catalogs;
@@ -53,11 +53,14 @@ let
     inherit codexDesktopResources codexBundledMarketplace codexNodeRepl codexNodeReplModules codexBrowserService codexAppVersion;
   };
   authActivations = import ./auth.nix { inherit lib pkgs; };
+  configPython = pkgs.python3.withPackages (ps: [ ps.tomlkit ]);
 in
 # Codex desktop resources only exist on hosts where the ChatGPT desktop package
 # is installed (范围沿用原社区版的 x86_64-only). Keep the whole module inert
 # elsewhere.
 lib.mkIf codexDesktopEnabled {
+  home.packages = [ chatgptPackage pkgs.bubblewrap ];
+
   # Global Codex guidance. Codex loads this from $CODEX_HOME/AGENTS.md
   # before applying repository-local instructions.
   home.file = {
@@ -90,16 +93,61 @@ lib.mkIf codexDesktopEnabled {
   } // codexConfig.profileFiles;
 
   home.activation = {
+    # config.toml 物化成**可写的普通文件**（不是只读软链接），因为 Codex 桌面端会
+    # 直接往里写设置（模型选择、mcp_servers 等）。所以只在渲染模板发生变化时覆盖，
+    # 更新模板时备份原文件并保留 Codex 的 hook 信任记录；模板未变时保留 GUI 编辑。
     materializeCodexConfig = lib.hm.dag.entryAfter [ "createCodexAuth" ] ''
       CONFIG_DIR="$HOME/.codex"
       CONFIG="$CONFIG_DIR/config.toml"
-      CONFIG_TMP="$CONFIG_DIR/.config.toml.home-manager-new"
+      STAMP="$CONFIG_DIR/.config.toml.hm-template-sha256"
+      TEMPLATE="${codexConfig.codexConfigTemplate}"
+      COREUTILS="${pkgs.coreutils}/bin"
+      DIFFUTILS="${pkgs.diffutils}/bin"
 
-      $DRY_RUN_CMD ${pkgs.coreutils}/bin/mkdir -p "$CONFIG_DIR"
-      $DRY_RUN_CMD ${pkgs.coreutils}/bin/rm -f "$CONFIG_TMP"
-      $DRY_RUN_CMD ${pkgs.coreutils}/bin/install -m 0600 \
-        "${codexConfig.codexConfigTemplate}" "$CONFIG_TMP"
-      $DRY_RUN_CMD ${pkgs.coreutils}/bin/mv -fT "$CONFIG_TMP" "$CONFIG"
+      if [ -n "$DRY_RUN_CMD" ]; then
+        printf '%s\n' "Would materialize $CONFIG if missing or if the rendered template changed"
+      else
+        $COREUTILS/mkdir -p "$CONFIG_DIR"
+        NEW_HASH="$($COREUTILS/sha256sum "$TEMPLATE" | $COREUTILS/cut -d' ' -f1)"
+        OLD_HASH="$($COREUTILS/cat "$STAMP" 2>/dev/null || true)"
+
+        if [ ! -e "$CONFIG" ]; then
+          $COREUTILS/install -m 0600 "$TEMPLATE" "$CONFIG"
+          printf '%s\n' "$NEW_HASH" > "$STAMP"
+        elif [ "$OLD_HASH" != "$NEW_HASH" ]; then
+          if $DIFFUTILS/cmp -s "$TEMPLATE" "$CONFIG"; then
+            printf '%s\n' "$NEW_HASH" > "$STAMP"
+          else
+            BACKUP="$CONFIG_DIR/config.toml.hm-bak.$($COREUTILS/date +%Y%m%d%H%M%S).$($COREUTILS/date +%N)"
+            $COREUTILS/cp -p "$CONFIG" "$BACKUP"
+            ${configPython}/bin/python3 - "$TEMPLATE" "$BACKUP" "$CONFIG" <<'PY'
+      from pathlib import Path
+      from tempfile import NamedTemporaryFile
+      import sys
+
+      import tomlkit
+
+      template, backup, target = map(Path, sys.argv[1:])
+      config = tomlkit.parse(template.read_text(encoding="utf-8"))
+      previous = tomlkit.parse(backup.read_text(encoding="utf-8"))
+      states = previous.get("hooks", {}).get("state", {})
+      if states:
+          configured = config.setdefault("hooks", tomlkit.table()).setdefault("state", tomlkit.table())
+          for key, state in states.items():
+              configured.setdefault(key, state)
+
+      with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete_on_close=False) as temp:
+          temp.write(tomlkit.dumps(config))
+          temp.close()
+          Path(temp.name).replace(target)
+      PY
+            printf '%s\n' "$NEW_HASH" > "$STAMP"
+            printf '%s\n' "codex config.toml template changed; previous file backed up as config.toml.hm-bak.*" >&2
+          fi
+        else
+          printf '%s\n' "codex config.toml template unchanged; keeping local edits" >&2
+        fi
+      fi
     '';
   }
   // authActivations

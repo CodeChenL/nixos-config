@@ -148,11 +148,6 @@ let
   ventoyEnabled =
     lib.any (lib.hasPrefix "ventoy-") (osConfig.nixpkgs.config.permittedInsecurePackages or [ ]);
 
-  # 官方 chatgpt 包本身支持 aarch64-linux，但本仓库只在 x86_64 上验证过桌面端，
-  # 因此 Elish / Asahi 等 aarch64 主机暂不安装（codex 模块用同一条件，见
-  # home/chen/codex/default.nix 的 codexDesktopEnabled）。
-  codexDesktopEnabled = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
-
   ghidraMcpEnabled =
     (osConfig.networking.hostName or null) == "ChenIdeaCentre"
     && pkgs.stdenv.hostPlatform.system == "x86_64-linux";
@@ -209,21 +204,7 @@ in
   # ── ChatGPT 桌面（nixpkgs master 官方打包，2026-12-06 起）──────────────
   # 替代原社区版 codex-desktop-api-key（同一份官方 ChatGPT deb 的二次打包：
   # 51 个特性开关 + DreamSkin 主题 + computer-use UI + Ultra UI 补丁）。
-  # 官方包不含这些二次修改，bin 名也从 codex-desktop 变为 chatgpt。
-  # 上面 codexDesktopLinuxFeatures / codexDesktopPackage / oneLastKissDreamSkinPackage
-  # 与 overlays/pkgs/codex-desktop-api-key 仍保留（let 惰性，未引用即不求值），
-  # 回滚只需恢复下面的 programs.codexDesktopLinux 块并删掉 home.packages 里的
-  # master.chatgpt。
-  #
-  # 旧块（社区版）：
-  #   programs.codexDesktopLinux = lib.mkIf codexDesktopEnabled {
-  #     enable = true;
-  #     package = codexDesktopPackage;
-  #     cliPackage = pkgs.llm-agents.codex;
-  #   };
-  #
-  # 实际安装见下面 home.packages 的 `++ lib.optionals codexDesktopEnabled
-  # [ pkgs.master.chatgpt ]`；~/.codex 模块改用官方包路径（见 codex/default.nix）。
+  # 桌面包和应用资源路径由 codex/default.nix 统一管理。
 
   systemd.user.services.dsh-web = {
     Unit = {
@@ -411,9 +392,6 @@ in
   ] ++ lib.optionals ventoyEnabled [
     # ventoy 是 insecure 包（见上面 ventoyEnabled）：没许可的主机不能装。
     ventoy
-  ] ++ lib.optionals codexDesktopEnabled [
-    # ChatGPT 桌面（nixpkgs master 官方打包；见上面「ChatGPT 桌面」说明）。
-    pkgs.master.chatgpt
   ] ++ pkgs.lib.optionals (!(osConfig.services.linyaps.enable or false)) [
     # 容器化应用运行环境
     linyaps

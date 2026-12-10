@@ -9,7 +9,6 @@ const sourceMapModule = process.env.CODEX_BUNDLE_SOURCE_MAP
 const { withSourceMap } = require(sourceMapModule);
 
 const root = path.resolve(process.argv[2] ?? process.cwd());
-const LINUX_DREAMSKIN_CLIENT_VERSION = "1.0.0";
 
 function fail(message) {
   throw new Error(`DreamSkin Linux patch: ${message}`);
@@ -133,71 +132,77 @@ function compileSelectorTokens(source, selectorMap, label) {
   return compiled;
 }
 
-function normalizeTheme(theme, imageName, imageMetadata) {
-  if (!theme || typeof theme !== "object" || Array.isArray(theme)) fail("theme.json must be an object");
-  if (theme.schemaVersion !== 1) fail("theme.json schemaVersion must be 1");
-  if (typeof theme.id !== "string" || !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/u.test(theme.id)) {
-    fail("theme.json id is invalid");
-  }
-  if (typeof theme.name !== "string" || theme.name.length < 1 || theme.name.length > 80) {
-    fail("theme.json name is invalid");
-  }
-  if (theme.image !== imageName) fail("theme.json image does not match the package background");
+function replaceRuntimeAnchor(source, anchor, replacement) {
+  if (source.split(anchor).length !== 2) fail("pinned DreamSkin runtime contract changed");
+  return source.replace(anchor, () => replacement);
+}
 
-  const appearance = theme.appearance ?? "auto";
-  if (!["auto", "light", "dark"].includes(appearance)) fail("theme.json appearance is invalid");
-  const art = theme.art && typeof theme.art === "object" && !Array.isArray(theme.art)
-    ? theme.art : {};
-  const unit = (value, fallback, label) => {
-    if (value === undefined) return fallback;
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
-      fail(`theme.json ${label} is invalid`);
+function mapNativeShellSelectors(css) {
+  // The unified titlebar sits beside main. Keep the original route predicates and declarations.
+  const headerParent = /__DREAM_SELECTOR_SHELL_MAIN__(?=(?::has\(__DREAM_SELECTOR_HOME_ROUTE_CSS__\)|:not\(:has\(__DREAM_SELECTOR_HOME_ROUTE_CSS__\)\))?\s*>\s*__DREAM_SELECTOR_HEADER_TINT__)/gu;
+  const withTitlebar = css.replace(headerParent,
+    ":is(__DREAM_SELECTOR_SHELL_MAIN__, [data-app-shell-unified-tab-strip])");
+  const rightPane = 'aside[data-app-shell-focus-area="right-panel"]';
+  const nativeRightSurface = `${rightPane} [data-app-shell-tabs] > div[class*="--app-shell-panel-background"]`;
+  // The terminal paints its own background over the shell surface.
+  const legacyOpaqueSurface = ':is(div, section, aside)[class~="bg-token-main-surface-primary"]';
+  const legacyRightSurface = 'div[class~="bg-token-main-surface-primary"][class~="border-l"]';
+  const withRightPane = replaceRuntimeAnchor(
+    replaceRuntimeAnchor(withTitlebar, legacyOpaqueSurface,
+      `:is(${legacyOpaqueSurface}, :where(${rightPane} [data-codex-xterm]))`),
+    legacyRightSurface,
+    `:is(${legacyRightSurface}, :where(${nativeRightSurface}))`,
+  );
+  // The project button now lives in the composer utility rail.
+  const withProjectPicker = replaceRuntimeAnchor(withRightPane, "__DREAM_SELECTOR_PROJECT_SELECTOR__ > button",
+    ':is(__DREAM_SELECTOR_PROJECT_SELECTOR__ > button, [data-composer-utility-rail] button[data-composer-navigation-target="workspace-project"])');
+  const withProjectLabel = withProjectPicker.replaceAll(
+    "> .horizontal-scroll-fade-mask __DREAM_SELECTOR_PROJECT_SELECTOR__",
+    '> .horizontal-scroll-fade-mask :is(__DREAM_SELECTOR_PROJECT_SELECTOR__, [data-ds-part="project-list"])',
+  );
+  const legacyMenuBar = ':is([class~="group/application-menu-top-bar"], [class*="_ApplicationMenuTopBar_"])';
+  const nativeMenuBar = ':where([data-app-shell-frame][data-app-shell-application-menu-bar="true"] > div):has(> [role="menubar"])';
+  const withMenuBar = withProjectLabel.replaceAll(legacyMenuBar, `:is(${legacyMenuBar}, ${nativeMenuBar})`);
+  // Inline style checks invalidate themed descendants during pane resize.
+  const withTransparency = withMenuBar.replaceAll('[style*="--ds-upload-panel-alpha:"]', '[data-dream-upload-alpha="true"]');
+  // The suggestion header contains dismiss and refresh controls, outside the cards.
+  return withTransparency.replaceAll("__DREAM_SELECTOR_HOME_SUGGESTIONS__ button",
+    '__DREAM_SELECTOR_HOME_SUGGESTIONS__ button:not(:where([class~="group/home-suggestions-header"] *))');
+}
+
+function mapWindowsShellCss(css) {
+  return css
+    .replaceAll('[data-codex-os="win32"]', '[data-codex-os="linux"]')
+    .replaceAll(
+      "[data-app-shell-workspace-row] > aside.app-shell-left-panel",
+      ":is([data-app-shell-workspace-row], [data-app-shell-workspace-row] > [data-app-shell-workspace]) > aside.app-shell-left-panel",
+    );
+}
+
+function predicateMutationLandmarks(predicates) {
+  // Match the rightmost compound even in a detached subtree. Unknown
+  // selectors keep the original synchronous refresh path.
+  const complexLeaves = new Map([
+    ['main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"])', "main"],
+    ['main:is(.main-surface, [data-app-shell-main-surface], [class*="_MainContentSurface_"]):not([data-app-shell-active-page="false"], [data-app-shell-active-page="false"] *) [role="main"]', '[role="main"]'],
+    [':is([class*="_homeUtilityBar_"], [class*="_ComposerHomeUtilityBar_"], [data-codex-composer-root][data-composer-placement="home"] [data-composer-utility-rail][data-composer-rail-placement="above"])', '[class*="_homeUtilityBar_"], [class*="_ComposerHomeUtilityBar_"], [data-composer-utility-rail][data-composer-rail-placement="above"]'],
+    ['.horizontal-scroll-fade-mask :is(.group\\/project-selector, [data-ds-part="project-list"])', '.group\\/project-selector, [data-ds-part="project-list"]'],
+    ['.horizontal-scroll-fade-mask [data-ds-part="project-list"]', '[data-ds-part="project-list"]'],
+    ['[role="dialog"] [data-testid="image-preview-dismiss-area"] table', "table"],
+    ['[data-testid="image-preview-dismiss-area"] table', "table"],
+  ]);
+  const simpleLeaf = /^(?:[a-z][\w-]*)?(?:\.[\w-]+|\[[\w-]+(?:="[\w-]+")?\])*$/iu;
+  const landmarks = new Set();
+  for (const { branches } of predicates) {
+    for (const { selector, relation } of branches) {
+      // Insertion between adjacent siblings can change a match by itself.
+      if (relation === "adjacent") return "*";
+      const leaf = complexLeaves.get(selector) ?? (simpleLeaf.test(selector) ? selector : null);
+      if (!leaf) return "*";
+      landmarks.add(leaf);
     }
-    return value;
-  };
-  const safeArea = art.safeArea ?? "auto";
-  const taskMode = art.taskMode ?? "auto";
-  if (!["auto", "left", "right", "center", "none"].includes(safeArea)) {
-    fail("theme.json art.safeArea is invalid");
   }
-  if (!["auto", "ambient", "banner", "full", "off"].includes(taskMode)) {
-    fail("theme.json art.taskMode is invalid");
-  }
-
-  const colors = theme.colors && typeof theme.colors === "object" && !Array.isArray(theme.colors)
-    ? theme.colors : {};
-  const colorKeys = [
-    "background", "panel", "panelAlt", "accent", "accentAlt", "secondary",
-    "highlight", "text", "muted", "line",
-  ];
-  for (const key of colorKeys) {
-    if (colors[key] !== undefined && !/^(?:#[0-9a-f]{3,8}|rgba?\([^)]*\))$/iu.test(String(colors[key]))) {
-      fail(`theme.json colors.${key} is invalid`);
-    }
-  }
-
-  const normalized = {
-    schemaVersion: 1,
-    id: theme.id,
-    name: theme.name,
-    image: imageName,
-    appearance,
-    art: {
-      focusX: unit(art.focusX, 0.5, "art.focusX"),
-      focusY: unit(art.focusY, 0.5, "art.focusY"),
-      safeArea,
-      taskMode,
-    },
-    artMetadata: imageMetadata,
-  };
-  if (Object.keys(colors).length > 0) normalized.colors = colors;
-  for (const key of [
-    "brandSubtitle", "tagline", "projectPrefix", "projectLabel", "statusText",
-    "quote", "promoTitle", "promoSub",
-  ]) {
-    if (typeof theme[key] === "string") normalized[key] = theme[key].slice(0, 120);
-  }
-  return normalized;
+  return [...landmarks].join(", ") || "*";
 }
 
 async function buildPayload(options, assetName) {
@@ -209,6 +214,8 @@ async function buildPayload(options, assetName) {
   regularFile(themePath, "theme.json");
   regularFile(cssPath, "theme.css");
 
+  const upstreamInjector = pathToFileURL(path.join(options.source, "macos/scripts/injector.mjs")).href;
+  const { SKIN_VERSION, loadTheme } = await import(upstreamInjector);
   const manifest = readJson(manifestPath, "manifest.json");
   if (manifest.packageVersion !== 1 || manifest.skinApiVersion !== 1) {
     fail("unsupported DreamSkin package or skin API version");
@@ -219,8 +226,8 @@ async function buildPayload(options, assetName) {
   if (typeof manifest.minClientVersion !== "string" || !/^\d+\.\d+\.\d+$/u.test(manifest.minClientVersion)) {
     fail("manifest.minClientVersion must be a semantic version");
   }
-  if (compareSemver(manifest.minClientVersion, LINUX_DREAMSKIN_CLIENT_VERSION) > 0) {
-    fail(`theme requires DreamSkin client ${manifest.minClientVersion}, Linux adapter is ${LINUX_DREAMSKIN_CLIENT_VERSION}`);
+  if (compareSemver(manifest.minClientVersion, SKIN_VERSION) > 0) {
+    fail(`theme requires DreamSkin client ${manifest.minClientVersion}, Linux adapter is ${SKIN_VERSION}`);
   }
   if (typeof manifest.themeId !== "string") fail("manifest.themeId is required");
   if (!Array.isArray(manifest.platforms) || manifest.platforms.length === 0) {
@@ -278,34 +285,32 @@ async function buildPayload(options, assetName) {
     }
   }
 
-  const theme = readJson(themePath, "theme.json");
-  if (manifest.themeId !== theme.id) fail("manifest.themeId does not match theme.json id");
-  const imageName = theme.image;
+  const rawTheme = readJson(themePath, "theme.json");
+  if (!rawTheme || typeof rawTheme.id !== "string" || !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/u.test(rawTheme.id)) {
+    fail("theme.json id is invalid");
+  }
+  if (manifest.themeId !== rawTheme.id) fail("manifest.themeId does not match theme.json id");
+  const imageName = rawTheme.image;
   if (typeof imageName !== "string" || path.basename(imageName) !== imageName ||
       !/^background\.(?:png|jpe?g|webp)$/iu.test(imageName)) {
     fail("theme.json image must name one background image at the package root");
   }
-  const imagePath = path.join(themeRoot, imageName);
-  const imageBytes = fs.readFileSync(imagePath);
-  if (imageBytes.length < 1 || imageBytes.length > 10 * 1024 * 1024) {
-    fail("theme background image exceeds the 10 MiB limit");
-  }
+  if (imageName !== backgrounds[0]) fail("theme.json image does not match the package background");
+  const { art: imageBytes, extension, safeCssRuntime, theme: normalizedTheme } = await loadTheme(themeRoot);
   const imageModule = await import(pathToFileURL(path.join(options.source, "runtime/image-metadata.mjs")).href);
-  const imageMetadata = imageModule.readImageMetadata(imageBytes, path.extname(imageName));
+  const imageMetadata = imageModule.readImageMetadata(imageBytes, extension);
   if (!imageMetadata) fail("theme background image metadata is invalid or exceeds safety limits");
-
-  const safeCssModule = await import(pathToFileURL(path.join(options.source, "runtime/safe-css-validator.mjs")).href);
-  const cssBytes = fs.readFileSync(cssPath);
-  if (cssBytes.length < 1 || cssBytes.length > 256 * 1024) fail("theme.css exceeds the 256 KiB limit");
-  const safeCss = safeCssModule.decodeAndValidateSafeCss(new Uint8Array(cssBytes));
+  normalizedTheme.artMetadata = imageMetadata;
+  normalizedTheme.artKey = hash(imageBytes).slice(0, 20);
 
   const selectorContract = readJson(path.join(options.source, "tools/selectors.json"), "DreamSkin selectors.json");
   if (selectorContract.schema !== "codex-dream-skin-selectors/1" || !Array.isArray(selectorContract.selectors)) {
     fail("unsupported DreamSkin selector contract");
   }
   const linuxSelectorOverrides = {
-    "main-content-top-fade": ':is(.app-shell-main-content-top-fade, [class*="_MainContentTopFade_"])',
+    "main-content-top-fade": ':is(.app-shell-main-content-top-fade, [data-app-shell-main-content-top-fade]:not(:has(*)), [class*="_MainContentTopFade_"], [class*="MainContentTopFade-"], :where(div[aria-hidden="true"][class~="top-0"][class*="--app-shell-content-fade-height"])[class*="--app-shell-content-fade,"])',
     "home-suggestions": ':is([data-home-ambient-suggestions], .group\\/home-suggestions)',
+    "home-utility": ':is([class*="_homeUtilityBar_"], [class*="_ComposerHomeUtilityBar_"], [data-codex-composer-root][data-composer-placement="home"] [data-composer-utility-rail][data-composer-rail-placement="above"])',
   };
   const selectors = selectorContract.selectors.map((entry) => ({
     ...entry,
@@ -319,23 +324,50 @@ async function buildPayload(options, assetName) {
   const runtimeContract = {
     schema: selectorContract.schema,
     selectors: selectors.map(({ key, selector, tier, scope, required }) => ({
-      key, selector, tier, scope, required: Boolean(required),
+      key,
+      // The modern chip uses the theme's project surface inside an existing utility rail.
+      selector: key === "project-selector"
+        ? `${selector}, [data-codex-composer-root][data-composer-placement="home"] [data-composer-utility-rail][data-composer-rail-placement="above"] div[class*="ClearableSelectorTrigger-"]:has(> button[data-composer-navigation-target="workspace-project"])`
+        : selector,
+      tier,
+      scope,
+      required: Boolean(required),
     })),
     stableTestids: Array.isArray(selectorContract.stableTestids) ? [...selectorContract.stableTestids] : [],
   };
 
+  // Linux also mounts the native home composer wrapper guarded by upstream.
+  const { adaptWindowsHomeCss } = await import(
+    pathToFileURL(path.join(options.source, "tools/windows-home-css.mjs")).href
+  );
+  const { adaptWindowsReducedMotionCss } = await import(
+    pathToFileURL(path.join(options.source, "tools/windows-motion-css.mjs")).href
+  );
+  const sourceCss = fs.readFileSync(path.join(options.source, "runtime/dream-skin.css"), "utf8");
+  const windowsShellCss = mapWindowsShellCss(
+    fs.readFileSync(path.join(options.source, "tools/windows-shell.css"), "utf8"),
+  );
   const coreCss = compileSelectorTokens(
-    fs.readFileSync(path.join(options.source, "runtime/dream-skin.css"), "utf8"),
+    mapNativeShellSelectors(adaptWindowsReducedMotionCss(adaptWindowsHomeCss(sourceCss)) + windowsShellCss),
     selectorMap,
     "DreamSkin core CSS",
   );
-  const runtimeTemplate = fs.readFileSync(path.join(options.source, "runtime/renderer-inject.js"), "utf8")
-    .replace("__DREAM_SKIN_SELECTORS_JSON__", () => JSON.stringify(runtimeContract));
-  const normalizedTheme = normalizeTheme(theme, imageName, imageMetadata);
-  normalizedTheme.artKey = hash(imageBytes).slice(0, 20);
-  // The Linux frameless header is a root z-30 surface, while the right-panel
-  // tab row is trapped in the main content's lower stacking context. Let that
-  // row paint through without restyling the native tabs or their actions.
+  let runtimeTemplate = fs.readFileSync(path.join(options.source, "runtime/renderer-inject.js"), "utf8");
+  runtimeTemplate = replaceRuntimeAnchor(runtimeTemplate, "__DREAM_SKIN_SELECTORS_JSON__", JSON.stringify(runtimeContract));
+  // Chromium's app-resource path changed JPEG and WebP pixels relative to the upstream Blob path.
+  const imageAsset = extension === ".png" ? `dreamskin-${normalizedTheme.artKey}${extension}` : null;
+  if (imageAsset) {
+    const blobLoader = runtimeTemplate.match(/  const artUrl = \(\(\) => \{[\s\S]*?\n  \}\)\(\);/u)?.[0];
+    if (!blobLoader || !blobLoader.includes("URL.createObjectURL")) fail("pinned DreamSkin image loader changed");
+    runtimeTemplate = replaceRuntimeAnchor(runtimeTemplate, blobLoader,
+      "  const artUrl = new URL(artDataUrl, location.href).href;");
+    runtimeTemplate = replaceRuntimeAnchor(runtimeTemplate,
+      "    if (state?.artUrl) URL.revokeObjectURL(state.artUrl);\n", "");
+  }
+  runtimeTemplate = replaceRuntimeAnchor(runtimeTemplate, 'group\\/project-selector/;',
+    'group\\/project-selector|ClearableSelectorTrigger-/;');
+  // Older Linux headers could cover the tab row in a lower stacking context.
+  // The unified titlebar owns the tabs and can use the theme's header surface.
   const linuxFramelessHeaderCss = `
 @layer dreamskin-accessibility {
   html[data-dream-skin="active"] main:is(
@@ -346,27 +378,99 @@ async function buildPayload(options, assetName) {
     .app-header-tint,
     [data-app-shell-header-edge-scroll],
     [class*="_Header_"]
-  ) {
+  ):not([data-app-shell-titlebar]) {
     background: transparent !important;
     backdrop-filter: none !important;
   }
 }
 `;
-  const combinedCss = `${coreCss}\n${safeCss.runtimeSource}\n${linuxFramelessHeaderCss}\n`;
+  const linuxNativeSurfacesCss = `
+/* Compatibility for builds that still mount the absolute footer in the scroller. */
+@layer dreamskin-accessibility {
+  html[data-dream-skin="active"] .thread-scroll-container[data-ds-part="thread"]:has([data-thread-scroll-footer]) {
+    backdrop-filter: none !important;
+  }
+  /* The native hint host sits at the viewport origin. Upstream styles its anchored child. */
+  html[data-dream-skin="active"] [data-ds-part="dialog"][popover="hint"]:has(> [data-anchor-positioning]) {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+  }
+}
+
+/* Keep the upstream window artwork visible beneath the sidebar and titlebar. */
+html[data-dream-skin="active"][data-dream-art-wide="true"]
+  [data-app-shell-frame][data-app-shell-application-menu-bar="true"] {
+  background-image: none !important;
+}
+
+/* Match the native Windows clip on panes below the application menu. */
+html[data-dream-skin="active"][data-codex-os="linux"][data-codex-window-chrome="application-menu"]
+  [class~="windows:rounded-tl-lg"][class~="electron:overflow-hidden"][class~="electron:bg-surface"] {
+  border-top-left-radius: var(--radius-lg);
+}
+
+/* The native full-width pane clears its backing surface below the themed panel. */
+html[data-dream-skin="active"][data-codex-os="linux"]
+  aside[data-app-shell-focus-area="right-panel"][class~="windows:[--app-shell-panel-background:transparent]"] {
+  --app-shell-panel-background: transparent;
+}
+
+/* Add the upstream border outside the width measured by the responsive footer. */
+html[data-dream-skin="active"] [data-codex-composer-root][data-composer-placement="home"]
+  [data-composer-utility-rail][data-composer-rail-placement="above"]
+  [data-composer-footer-responsive]:has(> .horizontal-scroll-fade-mask [data-ds-part="project-list"]) {
+  margin-inline: -1px;
+}
+
+`;
+  const combinedCss = `${coreCss}\n${safeCssRuntime}\n${linuxFramelessHeaderCss}\n${linuxNativeSurfacesCss}\n`;
+  const { cssPredicateManifest } = await import(
+    pathToFileURL(path.join(options.source, "tools/css-predicate-cache.mjs")).href
+  );
+  // The childless guard is scoped to the native fade. Avoid scanning every element.
+  const predicates = cssPredicateManifest(combinedCss).filter(({ selector }) => selector !== ":has(*)");
+  runtimeTemplate = replaceRuntimeAnchor(runtimeTemplate, "__DREAM_SKIN_CSS_PREDICATES_JSON__", JSON.stringify(predicates));
+  const mutationLandmarks = JSON.stringify(predicateMutationLandmarks(predicates));
+  // Keep synchronous refresh for structural changes and batch the part scan.
+  // Transcript markup often changes during resize without touching a landmark.
+  runtimeTemplate = replaceRuntimeAnchor(runtimeTemplate,
+    "      const changed = records.some((record) => {",
+    `      let elementsChanged = false;
+      const predicatesChanged = records.some((record) => {`);
+  runtimeTemplate = replaceRuntimeAnchor(runtimeTemplate,
+    '        if (record.type !== "attributes") return true;',
+    `        if (record.type !== "attributes") {
+          return [...record.addedNodes, ...record.removedNodes].some((node) => {
+            if (node.nodeType !== 1) return false;
+            elementsChanged = true;
+            return node.matches(${mutationLandmarks}) || Boolean(node.querySelector(${mutationLandmarks}));
+          });
+        }`);
+  runtimeTemplate = replaceRuntimeAnchor(runtimeTemplate,
+    "      if (changed) scheduleEnsure({ scope: true, parts: true }, 80);",
+    `      if (predicatesChanged) refreshPredicates();
+      if (predicatesChanged || elementsChanged) scheduleEnsure({ scope: true, parts: true }, 80);`);
+  const observedAttributes = new Set(predicates.flatMap(({ selector }) =>
+    [...selector.matchAll(/\[([\w-]+)/gu)].map(([, name]) => name)));
+  observedAttributes.delete("data-ds-part");
+  const attributeFilter = runtimeTemplate.match(/      attributeFilter: \[\n[\s\S]*?\n      \],/u)?.[0];
+  if (!attributeFilter?.includes('"data-rail-home-surface"')) fail("pinned DreamSkin observer contract changed");
+  for (const [, name] of attributeFilter.matchAll(/"([\w-]+)"/gu)) observedAttributes.add(name);
+  runtimeTemplate = replaceRuntimeAnchor(runtimeTemplate, attributeFilter,
+    `      attributeFilter: ${JSON.stringify([...observedAttributes])},`);
   const styleRevision = hash(Buffer.from(combinedCss, "utf8")).slice(0, 20);
   const payloadRevision = hash(Buffer.from(
     `codex-linux-dreamskin-v1\0${combinedCss}\0${runtimeTemplate}\0${JSON.stringify(normalizedTheme)}`,
     "utf8",
   )).slice(0, 20);
-  const extension = path.extname(imageName).toLowerCase();
-  const mime = extension === ".jpg" || extension === ".jpeg" ? "image/jpeg"
-    : extension === ".webp" ? "image/webp" : "image/png";
-  const artDataUrl = `data:${mime};base64,${imageBytes.toString("base64")}`;
+  const artMediaType = declaredFiles.find(({ path: filename }) => filename === imageName).mediaType;
+  const artSource = imageAsset ? `/assets/${imageAsset}` : `data:${artMediaType};base64,${imageBytes.toString("base64")}`;
   const payload = runtimeTemplate
     .replace("__DREAM_SKIN_CSS_JSON__", () => JSON.stringify(combinedCss))
-    .replace("__DREAM_SKIN_ART_JSON__", () => JSON.stringify(artDataUrl))
+    .replace("__DREAM_SKIN_ART_JSON__", () => JSON.stringify(artSource))
     .replace("__DREAM_SKIN_THEME_JSON__", () => JSON.stringify(normalizedTheme))
-    .replace("__DREAM_SKIN_VERSION_JSON__", () => JSON.stringify("codex-linux-dreamskin-v1"))
+    .replace("__DREAM_SKIN_VERSION_JSON__", () => JSON.stringify(SKIN_VERSION))
     .replace("__DREAM_SKIN_STYLE_REVISION_JSON__", () => JSON.stringify(styleRevision))
     .replace("__DREAM_SKIN_PAYLOAD_REVISION_JSON__", () => JSON.stringify(payloadRevision));
   if (/__DREAM_(?:SKIN|SELECTOR)_[A-Z0-9_]+__/u.test(payload)) fail("unresolved DreamSkin payload placeholder");
@@ -389,20 +493,22 @@ async function buildPayload(options, assetName) {
 `;
   return {
     injection,
+    imageBytes,
     report: {
       schemaVersion: 1,
       asset: assetName,
       themeId: normalizedTheme.id,
       themeName: normalizedTheme.name,
       themeVersion: manifest.version,
-      linuxClientVersion: LINUX_DREAMSKIN_CLIENT_VERSION,
+      linuxClientVersion: SKIN_VERSION,
       packagePlatforms: manifest.platforms,
       platformCompatibilityOverride: platformMismatch,
-      linuxSelectorOverrides: ["main-content-top-fade", "home-suggestions"],
+      linuxSelectorOverrides: Object.keys(linuxSelectorOverrides),
       linuxCompatibilityExceptions: ["right-panel-tabs-header-paint-through"],
       payloadRevision,
       styleRevision,
       image: imageName,
+      imageAsset,
       imageMetadata,
     },
   };
@@ -471,6 +577,9 @@ async function main() {
 
   const result = await buildPayload(options, assetName);
   patchPreloadBridge();
+  if (result.report.imageAsset) {
+    fs.writeFileSync(path.join(assetsDir, result.report.imageAsset), result.imageBytes);
+  }
   const sourceMapMarker = source.lastIndexOf("\n//# sourceMappingURL=");
   const patchedSource = sourceMapMarker >= 0
     ? `${source.slice(0, sourceMapMarker)}\n${result.injection}${source.slice(sourceMapMarker)}`

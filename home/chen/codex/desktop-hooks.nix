@@ -4,13 +4,13 @@
 # on cold start. Home Manager regenerates `config.toml` on every switch and
 # would otherwise drop the `hooks.state` trust entry for that user-level hook.
 
-{ lib, pkgs }:
+{ lib, pkgs, chatgptPackage }:
 
 let
   # 2026-12-06 起桌面端是 nixpkgs master 的官方 chatgpt 包（bin/chatgpt，应用目录
   # lib/chatgpt）。社区版专属的 mcp-helper-reaper 安装脚本在该包里不存在，下面的
   # [ -x ] 判断会直接跳过。
-  appDir = "${pkgs.master.chatgpt}/lib/chatgpt";
+  appDir = "${chatgptPackage}/lib/chatgpt";
   reaperHookMarker = "codex-mcp-helper-reaper-session";
   installScript = "${appDir}/.codex-linux/mcp-helper-reaper/install-session-hook.sh";
   hookTrustUpdater = pkgs.writeScript "hook-trust-updater.js" (builtins.readFile ./hook-trust-updater.js);
