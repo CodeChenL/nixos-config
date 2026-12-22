@@ -1,0 +1,119 @@
+--- a/package.json
++++ b/package.json
+@@ -4 +4 @@
+-  "description": "EVA Unit-01 / Unit-02 themes for DeepSeek Harness, switchable live: entry-plug boot cinematic, LCL, sync-rate meter and a restrained everyday skin.",
++  "description": "Live-switchable EVA Unit-00, Unit-01 and Unit-02 themes for DeepSeek Harness.",
+--- a/README.md
++++ b/README.md
+@@ -3 +3,3 @@
+-EVA themes for DeepSeek Harness (DSH): **Unit-02 (弐号机)** and **Unit-01 (初号机)**, switchable live.
++在 **设置 → 通用 → EVA 接入 → 搭乘机体** 选择零号机、初号机或弐号机。切换后可用「立即重新接入」重播。
++
++This Nix build adds **Unit-00** to the original plugin documented below. Choose a unit under **Settings → General → EVA Link**. Existing selections and the Unit-02 default are preserved.
+@@ -7 +9,2 @@
+-| 02 弐号機 · PRODUCTION MODEL | red `#d8262e` | orange `#f06a22` | 99.2% |
++| 00 零号機 · PROTOTYPE | cobalt `#2b5cd9` | amber `#ffb548` | 99.0% |
++| 02 弐号機 · PRODUCTION MODEL | red `#d8262e` | orange `#f06a22` | 99.2% |
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -13,3 +13,7 @@
+   unit: z
+-    .union([z.const("02").description("Unit-02 (弐号机)"), z.const("01").description("Unit-01 (初号机)")])
++    .union([
++      z.const("00").description("Unit-00 (零号机)"),
++      z.const("01").description("Unit-01 (初号机)"),
++      z.const("02").description("Unit-02 (弐号机)"),
++    ])
+     .default("02")
+--- a/src/shared/units.js
++++ b/src/shared/units.js
+@@ -364,3 +364,5 @@
++import { unit00 } from "./unit-00.js";
++
+ /** Every shipped unit, keyed by its id, in display order. */
+-export const UNITS = Object.freeze({ "01": UNIT_01, "02": UNIT_02 });
++export const UNITS = Object.freeze({ "00": unit00(UNIT_02), "01": UNIT_01, "02": UNIT_02 });
+ export const UNIT_IDS = Object.freeze(Object.keys(UNITS));
+--- a/src/client/theme.js
++++ b/src/client/theme.js
+@@ -8,2 +8,4 @@
+ import backdropLeft from "./backdrop-left.svg";
++import backdropRight00 from "./backdrop-right-00.svg";
++import mark00 from "./mark-00.svg";
+ import backdropRight01 from "./backdrop-right-01.svg";
+@@ -14,2 +16,3 @@
+ const ART = {
++  "00": { backdropRight: backdropRight00, mark: mark00 },
+   "01": { backdropRight: backdropRight01, mark: mark01 },
+@@ -152 +155 @@
+-@font-face{font-family:"EVA Mincho";src:url("${FONT_BASE}/eva-mincho.woff2") format("woff2");font-weight:900;font-style:normal;font-display:swap}
++@font-face{font-family:"EVA Mincho";src:url("${FONT_BASE}/eva-mincho.woff2?v=2.003-unit00") format("woff2");font-weight:900;font-style:normal;font-display:swap}
+--- a/src/client/locale.js
++++ b/src/client/locale.js
+@@ -12,2 +12,3 @@
++  "unit.00": "零号机",
+   "unit.01": "初号机",
+   "unit.02": "弐号机",
+@@ -56,2 +57,3 @@
++  "unit.00": "Unit-00",
+   "unit.01": "Unit-01",
+   "unit.02": "Unit-02",
+--- a/locale/zh.json
++++ b/locale/zh.json
+@@ -3,2 +3,2 @@
+-    "title": "EVA 主题（初号机 / 弐号机）",
+-    "description": "初号机与弐号机两套机体涂装，可在设置中即时切换；进入插入栓的开机动画（LCL 注水、A10 神经接续、同步率 100%），以剩余上下文驱动的同步率仪表，以及克制的日常皮肤。"
++    "title": "EVA 主题（零号机 / 初号机 / 弐号机）",
++    "description": "在「设置 → 通用 → EVA 接入」即时切换三套机体涂装。包含插入栓接入动画、同步率仪表和深色工作台。"
+--- a/locale/en.json
++++ b/locale/en.json
+@@ -3,2 +3,2 @@
+-    "title": "EVA Theme (Unit-01 / Unit-02)",
+-    "description": "Unit-01 and Unit-02 liveries, switchable live in settings: an entry-plug boot cinematic (LCL, A10 link, sync to 100%), a sync-rate meter driven by remaining context, and a restrained everyday skin."
++    "title": "EVA theme (Unit-00 / Unit-01 / Unit-02)",
++    "description": "Switch between three liveries in Settings → General → EVA Link. Includes an entry-plug cinematic, a sync-rate meter and a dark workbench."
+--- a/scripts/trace-mech.py
++++ b/scripts/trace-mech.py
+@@ -36,2 +36,3 @@
+ UNITS = {
++    "00": {"file": "u00.png", "base": [(200, 245)], "marking": [(65, 85)], "accent": [(5, 15), (135, 165)]},
+     "01": {"file": "u01.png", "base": [(245, 310)], "marking": [(65, 150)], "accent": [(15, 50)]},
+@@ -177,3 +178,4 @@
+     OUT.mkdir(exist_ok=True)
+-    for uid, cfg in UNITS.items():
++    for uid in sys.argv[1:] or UNITS:
++        cfg = UNITS[uid]
+         src = SRC / cfg["file"]
+--- a/scripts/gen-backdrop.py
++++ b/scripts/gen-backdrop.py
+@@ -49,2 +49,3 @@
+ UNITS = {
++    "00": {"kanji": "零", "designation": "PROTOTYPE"},
+     "02": {"kanji": "弐", "designation": "PRODUCTION MODEL"},
+@@ -109 +110 @@
+-MECH = {uid: json.loads((ROOT / "scripts" / "mech" / f"unit-{uid}.json").read_text()) for uid in ("01", "02")}
++MECH = {uid: json.loads((ROOT / "scripts" / "mech" / f"unit-{uid}.json").read_text()) for uid in UNITS}
+@@ -193 +194,2 @@
+-    out += callout(unit_id, "HEAD UNIT", 1, 20, 226, 520, 150)
++    head = (543, 145) if unit_id == "00" else (520, 150)
++    out += callout(unit_id, "HEAD UNIT", 1, 20, 226, *head)
+--- a/tests/units.test.mjs
++++ b/tests/units.test.mjs
+@@ -22 +22 @@
+-  assert.deepEqual([...UNIT_IDS].sort(), ["01", "02"]);
++  assert.deepEqual([...UNIT_IDS].sort(), ["00", "01", "02"]);
+--- a/tests/theme-switch.test.mjs
++++ b/tests/theme-switch.test.mjs
+@@ -95 +95 @@
+-    assert.deepEqual(handle.units.map((u) => u.id).sort(), ["01", "02"]);
++    assert.deepEqual(handle.units.map((u) => u.id).sort(), ["00", "01", "02"]);
+@@ -172 +172 @@
+-    assert.equal(options().length, 2);
++    assert.equal(options().length, 3);
+@@ -180,2 +180,6 @@
+     assert.match(dom.window.document.querySelector("#name").textContent, /初号機.*UNIT-01/);
++    await act(async () => options().find(o => o.textContent.includes("unit.00")).click());
++    assert.match(checked(), /unit\.00/);
++    assert.equal(ctx.forms["theme-eva"].getSnapshot().value.unit, "00");
++    assert.match(dom.window.document.querySelector("#name").textContent, /零号機.*UNIT-00/);
+     await act(async () => { row.unmount(); name.unmount(); });

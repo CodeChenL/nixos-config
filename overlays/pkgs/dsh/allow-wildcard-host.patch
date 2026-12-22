@@ -1,0 +1,10 @@
+diff --git a/node_modules/@deepseek-ai/dsh-web-app/lib/startup.js b/node_modules/@deepseek-ai/dsh-web-app/lib/startup.js
+--- a/node_modules/@deepseek-ai/dsh-web-app/lib/startup.js
++++ b/node_modules/@deepseek-ai/dsh-web-app/lib/startup.js
+@@ -48 +47,0 @@
+-		if (options.host !== void 0 && isWildcardHost(options.host)) program.error(`error: --host ${options.host} is an unspecified (wildcard) address, which is not supported: binding every interface would expose remote code execution to the network; bind one concrete IPv4 or IPv6 address instead`);
+diff --git a/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js b/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js
+--- a/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js
+@@ -307 +306,0 @@
+-			if (isWildcardAddress(parsed)) throw new Error(`webserver: host ${JSON.stringify(value)} is an unspecified (wildcard) address, which is not supported: binding every interface would expose remote code execution to the network; bind one concrete IPv4 or IPv6 address of a local interface instead`);

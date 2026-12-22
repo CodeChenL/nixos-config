@@ -1,0 +1,12 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="shell-to-background-window" x1="7" y1="5" x2="29" y2="23" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AB8F2" />
+      <stop offset="1" stop-color="#4A65E8" />
+    </linearGradient>
+  </defs>
+  <rect x="6" y="5" width="24" height="16" rx="4" stroke="url(#shell-to-background-window)" stroke-width="2.4" />
+  <path d="M18 11v12" stroke="url(#shell-to-background-window)" stroke-width="2.6" stroke-linecap="round" />
+  <path d="m14 18.5 4 4 4-4" stroke="url(#shell-to-background-window)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M9 30h18" stroke="#679EFE" stroke-width="2.6" stroke-linecap="round" />
+</svg>

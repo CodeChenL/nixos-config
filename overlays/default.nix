@@ -73,6 +73,9 @@ let
     then prev.kicad.override { addons = [ konnect-addon ]; }
     else prev.kicad;
 
+  llmAgents = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system};
+  dsh = import ./pkgs/dsh { upstream = llmAgents.dsh; };
+
   claude-skills = final.runCommand "claude-skills" { } ''
     mkdir -p "$out"
     cp -r ${../skills}/. "$out/"

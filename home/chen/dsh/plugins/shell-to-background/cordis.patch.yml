@@ -1,0 +1,3 @@
+- insert:
+    - id: shell-to-background
+      name: '@local/shell-to-background'

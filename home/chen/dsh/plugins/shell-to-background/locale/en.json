@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Move running shell to background",
+    "description": "Adds a To background button at the end of each running foreground shell command in the Session panel's Background jobs list. The button names the command in its accessible label and shows Moving… while the hand-over is in progress. Clicking it releases the agent's foreground wait and keeps the command running as a background job, so the agent can continue and collect its output later; the row then shows Moved to background. If the command's sandbox is still preparing, the hand-over waits for the process, and after ten seconds reports that it was not moved and can be retried. Works for foreground commands of the one-shot bash and pwsh tools on the local host when background jobs are composed. Persistent shells, terminal tools, commands targeting a remote execution host, commands already in the background, and pages without owner access do not get the button."
+  }
+}

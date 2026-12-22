@@ -3,38 +3,294 @@
 let
   dshPackage = pkgs.llm-agents.dsh;
   dshHome = "${config.home.homeDirectory}/.dsh";
+  dshProfile = "web";
   dshReconciler = ./dsh/reconcile.mjs;
   dshSecretsDir = "${config.home.homeDirectory}/nixos-config/secrets/opencode";
-  dshAtomicWriteModule = "${dshPackage}/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-atomic-write/lib/index.js";
-  dshYamlModule = "${dshPackage}/lib/node_modules/@deepseek-ai/dsh/node_modules/yaml/dist/index.js";
-  dshSettingsJson = pkgs.writeText "dsh-settings.json" (builtins.toJSON {
-    "agent-default-model" = {
-      provider = "deepseek-official";
-      model = "deepseek-v4-flash";
-      reasoningEffort = "max";
+  dshModules = "${dshPackage}/lib/node_modules/@deepseek-ai/dsh/node_modules";
+  dshAtomicWriteModule = "${dshModules}/@deepseek-ai/dsh-atomic-write/lib/index.js";
+  dshYamlModule = "${dshModules}/yaml/dist/index.js";
+  # DSH 插件以只读 Nix store 包的形式放进 profile 的 node_modules；reconciler
+  # 会把依赖与 bundle 选择写进 profile 的 package.json。包内的
+  # dsh.bundle.patch 插入 Host 插件行，dsh.client 清单让浏览器端自动加载。
+  dshShellToBackground = pkgs.runCommand "dsh-shell-to-background-0.1.0" { } ''
+    mkdir -p "$out"
+    cp -r ${./dsh/plugins/shell-to-background}/. "$out/"
+  '';
+  # 从本次部署的 Web 预设生成 bundle 覆盖层，原包和其他 profile 不变。
+  dshSubagentModels = pkgs.runCommand "dsh-subagent-models-0.1.0" { } ''
+    modules=${dshPackage}/lib/node_modules/@deepseek-ai/dsh/node_modules
+    mkdir -p "$out/node_modules/@deepseek-ai"
+    cp -r ${./dsh/plugins/subagent-models}/. "$out/"
+    for dep in cordis dsh-tools; do
+      ln -s "$modules/@deepseek-ai/$dep" "$out/node_modules/@deepseek-ai/$dep"
+    done
+    ${pkgs.nodejs}/bin/node "$out/build.mjs" "$modules"
+  '';
+  dshThemeEva = pkgs.callPackage ./dsh/plugins/theme-eva { inherit dshPackage; };
+  dshHistoryLimit = pkgs.callPackage ./dsh/plugins/history-limit { };
+  dshRewind = pkgs.callPackage ./dsh/plugins/dsh-rewind { };
+  dshAutoContinue = pkgs.callPackage ./dsh/plugins/dsh-auto-continue { };
+  dshVideoPreview = pkgs.callPackage ./dsh/plugins/dsh-video-preview { };
+  # DSH 0.3 起 settings.yaml 只是旧版的一次性导入格式；当前 profile 的
+  # profiles/<profile>/cordis.patch.yml 才是用户配置层。reconciler 会按 id
+  # 合并显式管理的 override section，并按 id 插入/更新 MCP 行，保留 Web UI
+  # 写入的其它条目。
+  dshGptContextWindow = 500000;
+  dshPiAiOpenAiModels =
+    (builtins.fromJSON (builtins.readFile
+      "${dshPackage}/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/providers/data/openai.json"))."openai-responses";
+  dshGptModelOverrides = lib.listToAttrs (
+    map
+      (id: lib.nameValuePair id { contextWindow = dshGptContextWindow; })
+      (lib.unique (
+        map (model: model.id)
+          (lib.filter (model: lib.hasPrefix "gpt-" model.id)
+            (builtins.attrValues dshPiAiOpenAiModels))
+      ))
+  );
+
+  # DSH 的 MCP 条目，对齐 Codex/OpenCode 当前主机的可用服务：konnect、rea、
+  # deepwiki、cgc、ghidra，以及 OpenCode slim 内置的 context7/gh_grep。Codex
+  # 的 node_repl 绑定 ChatGPT 桌面内置资源，不迁移。
+  # 「插件 → 连接器」只枚举 MCP 管理器的独立服务器行，保留原来的行 id 和工具命名空间。
+  dshMcpServer = "@deepseek-ai/dsh-mcp-manager/server";
+  dshMcpEntries =
+    (lib.optionalAttrs (pkgs.konnect != null && (config.home.file.".config/konnect/config.toml".enable or false)) {
+      "nixos-config-mcp-konnect" = {
+        name = dshMcpServer;
+        config = {
+          serverName = "konnect";
+          transport = "stdio";
+          command = "${pkgs.konnect}/bin/konnect";
+          args = [
+            "--config"
+            "${config.home.homeDirectory}/.config/konnect/config.toml"
+          ];
+          startupTimeoutMs = 120000;
+          toolCallTimeoutMs = 600000;
+        };
+      };
+    })
+    // {
+      "nixos-config-mcp-rea" = {
+        name = dshMcpServer;
+        config = {
+          serverName = "rea";
+          transport = "stdio";
+          command = "${pkgs.rea}/bin/rea";
+          args = [ "mcp" ];
+          startupTimeoutMs = 30000;
+          toolCallTimeoutMs = 600000;
+        };
+      };
+      "nixos-config-mcp-deepwiki" = {
+        name = dshMcpServer;
+        config = {
+          serverName = "deepwiki";
+          transport = "streamable-http";
+          url = "https://mcp.deepwiki.com/mcp";
+          startupTimeoutMs = 60000;
+          toolCallTimeoutMs = 600000;
+        };
+      };
+      "nixos-config-mcp-cgc" = {
+        name = dshMcpServer;
+        config = {
+          serverName = "cgc";
+          transport = "streamable-http";
+          url = "http://127.0.0.1:18801/api/v1/mcp";
+          startupTimeoutMs = 30000;
+          toolCallTimeoutMs = 600000;
+        };
+      };
+      "nixos-config-mcp-context7" = {
+        name = dshMcpServer;
+        inject = [ "credentials" ];
+        config = {
+          serverName = "context7";
+          transport = "streamable-http";
+          url = "https://mcp.context7.com/mcp";
+          # 密钥由 reconciler 写入 .credentials.yaml 的 CONTEXT7_API_KEY ref；
+          # MCP 管理器在运行时展开模板，密钥不进入 Nix store。
+          headers.CONTEXT7_API_KEY = "\${credential:CONTEXT7_API_KEY}";
+          startupTimeoutMs = 30000;
+          toolCallTimeoutMs = 600000;
+        };
+      };
+      "nixos-config-mcp-gh-grep" = {
+        name = dshMcpServer;
+        config = {
+          serverName = "gh_grep";
+          transport = "streamable-http";
+          url = "https://mcp.grep.app";
+          startupTimeoutMs = 30000;
+          toolCallTimeoutMs = 600000;
+        };
+      };
+    }
+    // lib.optionalAttrs ghidraMcpEnabled {
+      "nixos-config-mcp-ghidra" = {
+        name = dshMcpServer;
+        config = {
+          serverName = "ghidra";
+          transport = "stdio";
+          command = "${pkgs.ghidra-mcp-bridge}/bin/bridge-mcp-ghidra";
+          args = [ "--transport" "stdio" "--lazy" ];
+          startupTimeoutMs = 300000;
+          toolCallTimeoutMs = 300000;
+        };
+      };
     };
 
-    "ui-conversation".busyEnter = "steer";
-
-    # Sub2API OpenAI passthrough must remain disabled for Responses API compatibility.
-    "llm-pi-ai".providers.openai = {
-      baseURL = "https://api.nenorei.cn/v1";
-      apiKeyEnv = "OPENAI_API_KEY";
+  # A transient connect timeout should not end the open turn immediately:
+  # retry it for roughly half an hour before delegating to auto-continue.
+  dshTransientRetryPolicy = {
+    mode = "normal";
+    maxRetries = 40;
+    backoff = {
+      initialDelayMs = 1000;
+      maxDelayMs = 60000;
+      jitterRatio = 0.2;
     };
+  };
 
-    # Kimi For Coding（pi-ai 内置 catalog 路由，端点/模型随 catalog）
-    "llm-pi-ai".providers."kimi-coding" = {
-      apiKeyEnv = "KIMI_CODING_API_KEY";
+  dshProfileConfigJson = pkgs.writeText "dsh-profile-config.json" (builtins.toJSON {
+    sections = {
+      "agent-default-model" = {
+        name = "@deepseek-ai/dsh-agent-default-model";
+        config = {
+          provider = "deepseek-official";
+          model = "deepseek-flash";
+          reasoningEffort = "max";
+        };
+      };
+
+      # 子代理树共享同一个并发池：默认 maxActiveSubagents=8、maxDepth=1。
+      # 放宽到 24 个并发、4 层嵌套。UI 里的临时修改会在下次 switch 被这里覆盖。
+      "subagent" = {
+        name = "@deepseek-ai/dsh-subagent";
+        config = {
+          maxActiveSubagents = 24;
+          maxDepth = 4;
+        };
+      };
+
+      # 会话历史冷读缓存。默认只保留 5 个已解压的会话观察结果；这里放宽到 128，
+      # 避免在多个长会话间切换时反复解压 zstd 和重建投影（代价是更多常驻内存）。
+      # 覆盖层会整组替换 config，所以这里一并重述 path 与 openAt。
+      "session-query-sqlite" = {
+        name = "@deepseek-ai/dsh-session-query-sqlite";
+        config = {
+          path = ":memory:";
+          openAt = "never";
+          preparedSessionCacheSize = 128;
+        };
+      };
+
+      "ui-conversation" = {
+        name = "@deepseek-ai/dsh-client-ui-conversation";
+        config.busyEnter = "steer";
+      };
+
+      # 回合因网络/超时失败后自动续跑；开启后同时重新武装被宿主 disarm 的 active goal。
+      "auto-continue" = {
+        name = "dsh-client-auto-continue";
+        config = {
+          resumeGoals = true;
+        };
+      };
+
+      # 从 DSH Web UI 手动调整后同步回 Nix 的偏好。
+      "ui-sidebar-documentpreview" = {
+        name = "@deepseek-ai/dsh-client-ui-sidebar-documentpreview";
+        config.newFilePreview = true;
+      };
+
+      "session-log-deepseek" = {
+        name = "@deepseek-ai/dsh-session-log-deepseek";
+        config.enabled = false;
+      };
+
+      "llm-pi-ai" = {
+        name = "@deepseek-ai/dsh-llm-pi-ai";
+        config.providers = {
+          # Sub2API OpenAI passthrough must remain disabled for Responses API compatibility.
+          openai = {
+            baseURL = "https://api.nenorei.cn/v1";
+            apiKeyEnv = "OPENAI_API_KEY";
+            retryPolicy = dshTransientRetryPolicy;
+            # 所有 GPT 模型统一按 500k 上下文处理（DSH 内置目录多为 272k/400k，
+            # 少数为 1.05M；对齐 codex 目录的口径）。modelOverrides 由当前
+            # pi-ai 目录动态生成，目录更新时自动跟随，不手写模型列表。
+            modelOverrides = dshGptModelOverrides;
+          };
+
+          # Kimi For Coding（pi-ai 内置 catalog 路由，端点/模型随 catalog）
+          "kimi-coding" = {
+            apiKeyEnv = "KIMI_CODING_API_KEY";
+            retryPolicy = dshTransientRetryPolicy;
+          };
+
+          # Xiaomi Token Plan (CN)
+          "xiaomi-token-plan-cn" = {
+            apiKeyEnv = "XIAOMI_TOKEN_PLAN_CN_API_KEY";
+            retryPolicy = dshTransientRetryPolicy;
+          };
+
+          # MiniMax (CN)
+          "minimax-cn" = {
+            apiKeyEnv = "MINIMAX_CN_API_KEY";
+            retryPolicy = dshTransientRetryPolicy;
+          };
+        };
+      };
+
+      "llm-deepseek" = {
+        name = "@deepseek-ai/dsh-llm-deepseek-api-key";
+        config.retryPolicy = dshTransientRetryPolicy;
+      };
     };
-
-    # Xiaomi Token Plan (CN)
-    "llm-pi-ai".providers."xiaomi-token-plan-cn" = {
-      apiKeyEnv = "XIAOMI_TOKEN_PLAN_CN_API_KEY";
-    };
-
-    # MiniMax (CN)
-    "llm-pi-ai".providers."minimax-cn" = {
-      apiKeyEnv = "MINIMAX_CN_API_KEY";
+    # 只把工具摘要放进系统提示词，完整参数定义由各 agent 按需加载。
+    inserts = builtins.mapAttrs (_: entry: entry // {
+      config = entry.config // { toolLoading = "on-demand"; };
+    }) dshMcpEntries;
+    # Web 的实验性插件随 DSH 提供，只管理 bundle 选择，不额外安装依赖。
+    builtinBundles = [
+      "@deepseek-ai/dsh-client-ui-connectors" # 连接器
+      "@deepseek-ai/dsh-experimental-forge-bundle" # 变更请求与工作树
+      "@deepseek-ai/dsh-experimental-plugin-market-bundle" # 自定义插件索引
+      "@deepseek-ai/dsh-experimental-voice-input-bundle" # 语音输入
+      "@deepseek-ai/dsh-read-aloud-bundle" # 语音朗读
+    ];
+    packages = {
+      "@local/shell-to-background" = {
+        spec = "link:${dshShellToBackground}";
+        bundle = true;
+      };
+      "@local/subagent-models" = {
+        spec = "link:${dshSubagentModels}";
+        bundle = true;
+      };
+      "dsh-theme-eva" = {
+        spec = "link:${dshThemeEva}";
+        bundle = true;
+      };
+      "@local/history-limit" = {
+        spec = "link:${dshHistoryLimit}";
+        bundle = true;
+      };
+      "dsh-rewind-plugin" = {
+        spec = "link:${dshRewind}";
+        bundle = true;
+      };
+      "dsh-client-auto-continue" = {
+        spec = "link:${dshAutoContinue}";
+        bundle = true;
+      };
+      "@orderg-x/dsh-video-preview" = {
+        spec = "link:${dshVideoPreview}";
+        bundle = true;
+      };
     };
   });
 
@@ -130,7 +386,10 @@ in
   # 51 个特性开关 + DreamSkin 主题 + computer-use UI + Ultra UI 补丁）。
   # 桌面包和应用资源路径由 codex/default.nix 统一管理。
 
-  systemd.user.services.dsh-web = {
+  # DSH Web 目前只给桌面主机 ChenIdeaCentre 暴露；Elish 虽然共用 packages.nix，
+  # 但不应继承桌面机的 0.0.0.0 监听地址和 trusted-host 列表。
+  # 默认不随 default.target 启动，需要时手动 `systemctl --user start dsh-web`。
+  systemd.user.services.dsh-web = lib.mkIf ((osConfig.networking.hostName or null) == "ChenIdeaCentre") {
     Unit = {
       Description = "DeepSeek Harness Web";
       After = [ "network-online.target" ];
@@ -140,7 +399,10 @@ in
     };
 
     Service = {
-      ExecStart = "${dshPackage}/bin/dsh web --host 127.0.0.1 --port 3080";
+      # overlay 放开上游的通配监听限制；WireGuard / 局域网入口显式列入 Host 栅栏。
+      # 远程推荐入口：http://10.0.33.3:3080/ ，局域网可用
+      # http://chenideacentre.local:3080/ 或当前 LAN IP。
+      ExecStart = "${dshPackage}/bin/dsh web --host 0.0.0.0 --port 3080 --no-open --public-url http://10.0.33.3:3080/ --trusted-host 10.0.33.3 192.168.2.237 192.168.31.63 chenideacentre.local chenideacentre";
       WorkingDirectory = config.home.homeDirectory;
       Restart = "always";
       RestartSec = 5;
@@ -152,20 +414,44 @@ in
         "DSH_HOME=${dshHome}"
       ];
     };
-
-    Install.WantedBy = [ "default.target" ];
   };
 
-  home.activation.dshConfig = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+  home.activation.dshConfig = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     ${pkgs.nodejs}/bin/node ${lib.escapeShellArgs [
       "${dshReconciler}"
       "--dsh-home" dshHome
-      "--settings-json" dshSettingsJson
+      "--profile" dshProfile
+      "--config-json" dshProfileConfigJson
       "--secrets-dir" dshSecretsDir
+      "--app-boot-module" "${dshModules}/@deepseek-ai/dsh-app-boot/lib/index.js"
       "--atomic-write-module" dshAtomicWriteModule
       "--yaml-module" dshYamlModule
     ]}
   '';
+
+  # DSH 的 standard preset 默认挂载 agent-instructions，会自动读取
+  # $DSH_HOME/AGENTS.md（以及共享的 ~/.agents/AGENTS.md 和项目级文件）。
+  home.file.".dsh/AGENTS.md" = {
+    force = true;
+    source = ./dsh/AGENTS.md;
+  };
+
+  # 本机 Web profile 的插件包入口。目录由 Home Manager 链到 Nix store；
+  # 是否启用由上面的 package.json 依赖与 bundle 选择决定。
+  home.file.".dsh/profiles/${dshProfile}/node_modules/@local/shell-to-background".source =
+    dshShellToBackground;
+  home.file.".dsh/profiles/${dshProfile}/node_modules/@local/subagent-models".source =
+    dshSubagentModels;
+  home.file.".dsh/profiles/${dshProfile}/node_modules/dsh-theme-eva".source =
+    dshThemeEva;
+  home.file.".dsh/profiles/${dshProfile}/node_modules/@local/history-limit".source =
+    dshHistoryLimit;
+  home.file.".dsh/profiles/${dshProfile}/node_modules/dsh-rewind-plugin".source =
+    dshRewind;
+  home.file.".dsh/profiles/${dshProfile}/node_modules/dsh-client-auto-continue".source =
+    dshAutoContinue;
+  home.file.".dsh/profiles/${dshProfile}/node_modules/@orderg-x/dsh-video-preview".source =
+    dshVideoPreview;
 
   home.packages = lib.filter supportedOnCurrentSystem (with pkgs; [
     # armb —— ChenAsahiLinux（asahi，aarch64 8核）远程构建包装器：

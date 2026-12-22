@@ -1,0 +1,129 @@
+diff -ruN a/src/client/effort-sync.jsx b/src/client/effort-sync.jsx
+--- a/src/client/effort-sync.jsx	2026-11-07 20:58:28.000000000 +0800
++++ b/src/client/effort-sync.jsx	2026-12-16 05:29:51.824690957 +0800
+@@ -17,7 +17,9 @@
+ /** Efforts whose name marks the top of an adapter's scale: shown as the 400 % berserk stop. */
+ const BERSERK_EFFORT = /^(max|maximum|xhigh|ultra)$/i;
+ const COMMIT_DELAY_MS = 260;
+-const READOUT_MS = 120;
++// The readout is decoration; 2 Hz keeps it alive without forcing a layout
++// pass on a large transcript eight times per second.
++const READOUT_MS = 500;
+ 
+ const EMPTY_STORE = {
+   getSnapshot: () => null,
+@@ -131,13 +133,29 @@
+   React.useEffect(() => {
+     const el = ref.current;
+     if (!el || !live || !prefersMotion()) return undefined;
++    const doc = el.ownerDocument ?? globalThis.document;
++    const view = doc?.defaultView ?? globalThis;
++    let id;
+     const tick = () => {
+-      if (globalThis.document?.hidden || !latest.current) return;
++      if (doc?.hidden || !latest.current) return;
+       setText(el, liveRate(latest.current, performance.now() / 1000).toFixed(1));
+     };
+-    const id = setInterval(tick, READOUT_MS);
++    const start = () => {
++      if (id !== undefined) return;
++      tick();
++      id = view.setInterval(tick, READOUT_MS);
++    };
++    const stopTimer = () => {
++      if (id === undefined) return;
++      view.clearInterval(id);
++      id = undefined;
++    };
++    const onVisibility = () => (doc?.hidden ? stopTimer() : start());
++    doc?.addEventListener?.("visibilitychange", onVisibility);
++    onVisibility();
+     return () => {
+-      clearInterval(id);
++      doc?.removeEventListener?.("visibilitychange", onVisibility);
++      stopTimer();
+       if (latest.current) setText(el, rateText(latest.current));
+     };
+   }, [ref, live, stop?.key, stop?.rate]);
+diff -ruN a/src/client/running-status.js b/src/client/running-status.js
+--- a/src/client/running-status.js	2026-11-07 20:58:28.000000000 +0800
++++ b/src/client/running-status.js	2026-12-16 05:29:51.834660308 +0800
+@@ -25,11 +25,13 @@
+   const document = root.ownerDocument;
+   const view = document.defaultView;
+   const plates = new Map();
++  const CLOCK_TICK_MS = 250;
+   let state = { startTime, title };
+   let timer;
+   let disposed = false;
+ 
+   const paint = () => {
++    if (document.hidden) return;
+     const c = powerClock(state.startTime === undefined ? undefined : now() - state.startTime);
+     for (const { plate, main, cs } of plates.values()) {
+       if (main.textContent !== c.main) main.textContent = c.main;
+@@ -69,7 +71,7 @@
+       plates.set(node, { plate, main, cs });
+     }
+     paint();
+-    if (plates.size && timer === undefined) timer = view.setInterval(paint, 50);
++    if (plates.size && timer === undefined) timer = view.setInterval(paint, CLOCK_TICK_MS);
+     else if (!plates.size && timer !== undefined) {
+       view.clearInterval(timer);
+       timer = undefined;
+diff -ruN a/src/client/theme.js b/src/client/theme.js
+--- a/src/client/theme.js	2026-12-16 05:29:40.099140482 +0800
++++ b/src/client/theme.js	2026-12-16 05:29:51.851920336 +0800
+@@ -218,6 +218,7 @@
+ /* ── conversation backdrop + header ── */
+ ${B} [data-phase]:has(> [data-slot="conversation.header"])::before{
+   content:"";position:absolute;inset:0;z-index:0;pointer-events:none;
++  will-change:transform;
+   background:
+     ${svgUrl(art.backdropRight)} right -24px top 52px / auto calc(100% - 72px) no-repeat,
+     ${svgUrl(art.backdropLeft)} left 18px bottom 96px / 210px auto no-repeat,
+diff -ruN a/src/client/ui.css b/src/client/ui.css
+--- a/src/client/ui.css	2026-11-07 20:58:28.000000000 +0800
++++ b/src/client/ui.css	2026-12-16 05:29:51.843074283 +0800
+@@ -40,7 +40,7 @@
+ .eva-foot-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--eva-accent,#d8262e)}
+ 
+ /* ── sync plate (session header utilities) ── */
+-.eva-sync{--eva-sync:var(--eva-marking,#f06a22);display:inline-flex;align-items:center;gap:7px;height:24px;padding:0 8px 0 0;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--eva-sync) 55%,transparent);font-family:"EVA Condensed",var(--eva-font-condensed),sans-serif;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);user-select:none;white-space:nowrap;clip-path:polygon(0 0,100% 0,100% calc(100% - 6px),calc(100% - 6px) 100%,0 100%)}
++.eva-sync{--eva-sync:var(--eva-marking,#f06a22);display:inline-flex;align-items:center;gap:7px;height:24px;padding:0 8px 0 0;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--eva-sync) 55%,transparent);font-family:"EVA Condensed",var(--eva-font-condensed),sans-serif;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);user-select:none;white-space:nowrap;clip-path:polygon(0 0,100% 0,100% calc(100% - 6px),calc(100% - 6px) 100%,0 100%);contain:layout style}
+ .eva-sync.is-ok .eva-sync-bar i.on{background:var(--eva-green,#3fe08a);box-shadow:0 0 4px color-mix(in srgb,var(--eva-green,#3fe08a) 53%,transparent)}
+ .eva-sync.is-ok .eva-sync-value{color:var(--eva-green,#3fe08a);text-shadow:0 0 8px color-mix(in srgb,var(--eva-green,#3fe08a) 40%,transparent)}
+ .eva-sync.is-warn{--eva-sync:var(--eva-warn,#f0b53a)}
+@@ -57,7 +57,7 @@
+ @container (max-width:520px){.eva-sync-bar,.eva-sync-alert{display:none}}
+ 
+ /* ── effort sync slider (composer, before the model seat) ── */
+-.eva-effort{--eva-effort:var(--eva-green,#3fe08a);--eva-effort-cell:12px;position:relative;display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 8px 0 0;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--eva-effort) 45%,transparent);font-family:"EVA Condensed",var(--eva-font-condensed),sans-serif;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);user-select:none;white-space:nowrap;clip-path:polygon(0 0,100% 0,100% calc(100% - 6px),calc(100% - 6px) 100%,0 100%);transition:border-color .18s ease}
++.eva-effort{--eva-effort:var(--eva-green,#3fe08a);--eva-effort-cell:12px;position:relative;display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 8px 0 0;box-sizing:border-box;border:1px solid color-mix(in srgb,var(--eva-effort) 45%,transparent);font-family:"EVA Condensed",var(--eva-font-condensed),sans-serif;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);user-select:none;white-space:nowrap;clip-path:polygon(0 0,100% 0,100% calc(100% - 6px),calc(100% - 6px) 100%,0 100%);transition:border-color .18s ease;contain:layout style}
+ .eva-effort.is-auto{--eva-effort:#8a7f7b}
+ .eva-effort.is-full{--eva-effort:var(--eva-marking,#f06a22)}
+ .eva-effort.is-berserk{--eva-effort:var(--eva-red-hot,#f0413c)}
+@@ -75,8 +75,8 @@
+ .eva-effort-range::-moz-range-thumb{width:var(--eva-effort-cell);height:24px;border:none}
+ .eva-effort:has(.eva-effort-range:focus-visible){outline:2px solid var(--eva-effort);outline-offset:2px}
+ .eva-effort:hover{border-color:var(--eva-effort)}
+-.eva-effort-value{font-weight:700;font-size:14px;line-height:1;color:var(--eva-effort);min-width:36px;text-align:right;text-shadow:0 0 8px color-mix(in srgb,var(--eva-effort) 35%,transparent)}
+-.eva-effort-value>span{display:inline-block;min-width:5ch;text-align:right}
++.eva-effort-value{font-weight:700;font-size:14px;line-height:1;color:var(--eva-effort);min-width:36px;text-align:right;text-shadow:0 0 8px color-mix(in srgb,var(--eva-effort) 35%,transparent);contain:layout style}
++.eva-effort-value>span{display:inline-block;width:5ch;text-align:right}
+ .eva-effort-value small{font-size:9.5px;margin-left:1px;opacity:.8}
+ .eva-effort-name{font-weight:600;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--dsw-alias-label-tertiary);max-width:64px;overflow:hidden;text-overflow:ellipsis}
+ .eva-effort.is-berserk .eva-effort-name{font-family:"EVA Mincho",var(--eva-font-mincho),serif;font-weight:900;font-size:12px;letter-spacing:.06em;color:var(--eva-effort);animation:eva-blink 1.1s steps(2,jump-none) infinite}
+@@ -154,10 +154,10 @@
+ /* ── native running status: replace its visuals, never its React-owned state ── */
+ [data-chat-running][data-eva-running]>:not([data-eva-running-status]):not([role="status"]){display:none!important}
+ [data-chat-running][data-eva-running]{color:var(--eva-red-hot,#f0413c)}
+-.eva-running-power{display:flex;align-items:center;gap:10px;width:100%;min-width:0;min-height:28px;pointer-events:none;color:var(--eva-red-hot,#f0413c)}
++.eva-running-power{display:flex;align-items:center;gap:10px;width:100%;min-width:0;min-height:28px;pointer-events:none;color:var(--eva-red-hot,#f0413c);contain:layout style}
+ .eva-running-power b{flex:none;color:var(--eva-marking,#f06a22);font-family:"EVA Mincho",var(--eva-font-mincho),serif;font-weight:900;font-size:12px;letter-spacing:.12em;white-space:nowrap}
+ .eva-running-power b::before{content:"";display:inline-block;width:6px;height:6px;margin-right:7px;vertical-align:1px;border-radius:50%;background:var(--eva-green,#3fe08a);box-shadow:0 0 8px var(--eva-green,#3fe08a);animation:eva-breathe 1.4s ease-in-out infinite}
+-.eva-power-clock{flex:none;font-family:"EVA Condensed",var(--eva-font-condensed),sans-serif;font-variant-numeric:tabular-nums;font-weight:600;font-size:16px;letter-spacing:.06em;white-space:nowrap}
++.eva-power-clock{flex:none;font-family:"EVA Condensed",var(--eva-font-condensed),sans-serif;font-variant-numeric:tabular-nums;font-weight:600;font-size:16px;letter-spacing:.06em;white-space:nowrap;contain:layout style}
+ .eva-power-clock small{font-size:11px;opacity:.75}
+ .eva-power-line{flex:1;height:1px;max-width:220px;min-width:12px;background:linear-gradient(90deg,var(--eva-marking,#f06a22),color-mix(in srgb,var(--eva-marking,#f06a22) 53%,transparent) 50%,color-mix(in srgb,var(--eva-marking,#f06a22) 0%,transparent));opacity:.35;animation:eva-breathe 2.8s ease-in-out infinite}
+ @keyframes eva-breathe{0%,100%{opacity:.18}50%{opacity:.75}}

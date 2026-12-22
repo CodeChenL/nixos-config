@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Subagent models",
+    "description": "Ask the parent agent to choose or switch a local subagent's model and reasoning effort. Forking or switching across providers may share history with the new provider."
+  }
+}

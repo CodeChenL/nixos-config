@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1086" height="1448" viewBox="-543 0 1086 1448">
+  <title>EVA-00′ · Front elevation</title>
+  <!-- Front reconstruction after Evangelion Chronicle, revised issue 15,
+       Mechanic Sheet 02 B (full figure and helmet studies, D15-03/04).
+       Flat colours separate the masks used by trace-mech.py. -->
+  <rect x="-543" width="1086" height="1448" fill="white"/>
+  <style>
+    .blue { fill: #415db2 }
+    .shade { fill: #263573; stroke: none }
+    .rim { fill: #83bdef; stroke: none }
+    .joint { fill: #161827 }
+    .white { fill: #eef1fa }
+    .grey { fill: #acb4ca; stroke: none }
+    .olive { fill: #a3af74 }
+    .seam { fill: none; stroke-width: 1.8 }
+  </style>
+  <defs>
+    <g id="leg">
+      <!-- Thigh shell and recessed hip -->
+      <path class="joint" d="M12 571Q19 525 73 512L102 542 89 629 40 667 19 652Z"/>
+      <path class="blue" d="M88 507Q109 509 113 524C125 571 153 626 149 703Q139 787 151 849L119 897 83 876C85 809 47 761 31 688L26 616Q28 576 75 552Z"/>
+      <path class="shade" d="M108 517C110 568 136 608 134 686L117 779 91 827 84 871 118 894 149 848 140 781 147 703Q150 654 108 517Z"/>
+      <path class="joint" d="M28 609Q40 564 77 554L88 507 94 532Q91 557 68 573Z"/>
+      <path class="seam" d="M70 782L86 691Q91 668 112 679L131 701 120 818"/>
+      <!-- Knee shroud, tapered greave and heel -->
+      <path class="joint" d="M80 848L99 824 139 813 157 853 151 928 112 963 88 930Z"/>
+      <path class="blue" d="M88 896L116 939 147 920 161 884C197 919 216 977 196 1051Q161 1167 181 1211L206 1236 209 1286 173 1314 127 1295 119 1246C145 1178 119 1109 100 1052Q72 967 88 896Z"/>
+      <path class="shade" d="M161 888C197 926 210 976 194 1049Q160 1156 179 1211L204 1237 206 1285 173 1311 146 1291Q167 1242 154 1172C145 1090 192 1030 172 959Z"/>
+      <path class="blue" d="M92 835L112 814 149 803Q155 801 157 809L163 826 154 890 126 953Q122 960 116 953L106 944Z"/>
+      <path class="shade" d="M153 806L161 826 152 889 121 952 130 836Z"/>
+      <path class="white" d="M93 835L112 814 123 810 112 852Z"/>
+      <path class="white" d="M105 940L121 956 154 890 135 987 127 1001Z"/>
+      <path class="seam" d="M154 890L165 894 166 915 139 968M110 855L121 956"/>
+      <!-- Ankle cuff and flared toe -->
+      <path class="joint" d="M126 1260L204 1256 213 1329 158 1358 123 1317Z"/>
+      <path class="blue" d="M126 1308Q137 1331 164 1332L210 1306 229 1334Q240 1347 270 1355Q290 1362 288 1383L286 1397 216 1409 165 1394 130 1395 124 1384Z"/>
+      <path class="shade" d="M205 1311L229 1336Q236 1344 256 1352L202 1357 159 1376 127 1360 128 1315Q145 1339 166 1335Z"/>
+      <path class="blue" d="M122 1230Q139 1210 171 1219L193 1238 199 1284 231 1327 217 1324 166 1353 132 1321 116 1281Z"/>
+      <path class="shade" d="M124 1231L137 1222 143 1287 170 1322 211 1315 165 1350 134 1320 118 1281Z"/>
+      <path class="rim" d="M174 1266L185 1271 187 1293 197 1310 181 1298Z"/>
+      <circle class="joint" cx="151" cy="1242" r="6"/><circle class="joint" cx="177" cy="1248" r="5"/>
+      <path class="seam" d="M166 1353L176 1366Q217 1346 247 1347M176 1366L181 1387"/>
+      <path class="olive" d="M124 1373L164 1382 218 1394 288 1380 287 1399 217 1410 160 1396 131 1397 124 1389Z"/>
+    </g>
+    <g id="arm">
+      <!-- Two-tone arm and swept forearm guard -->
+      <path class="white" d="M137 212Q190 193 202 255L198 319 187 356 189 404 177 438 154 429 157 393Q121 338 128 297Z"/>
+      <path class="grey" d="M192 237L201 257 196 317 184 358 187 404 176 435 169 422 172 362 164 342 182 292Z"/>
+      <path class="joint" d="M136 347Q156 361 195 313L187 356 188 380Q177 407 157 402L156 393Z"/>
+      <path class="joint" d="M148 398Q156 380 180 392L197 417 187 455 160 460 147 431Z"/>
+      <path class="white" d="M145 414Q173 436 188 394L215 427 233 496 228 577 240 618Q219 637 187 631L177 574Q151 533 146 485L140 453Z"/>
+      <path class="grey" d="M145 418L162 426Q151 474 178 532L201 579 208 630 188 629 179 574Q148 521 147 486L142 454Z"/>
+      <path class="blue" d="M186 437L203 416 249 407 242 454 222 502 224 604 214 596 197 533 179 488Z"/>
+      <path class="shade" d="M203 419L247 409 240 453 219 503 222 599 204 535 221 463Z"/>
+      <path class="joint" d="M185 469Q166 465 166 492L184 545 202 567 199 530Z"/>
+      <!-- Relaxed fist -->
+      <path class="joint" d="M188 629L235 620 235 649 198 666Z"/>
+      <path class="blue" d="M192 643Q220 645 235 634L245 673 239 714 221 743 201 751 182 733 176 701 183 669Z"/>
+      <path class="shade" d="M231 642L242 673 237 713 220 741 202 749 187 732 219 712Z"/>
+      <path class="olive" d="M178 694L187 683 197 687 208 683 224 684 239 675 238 699 222 708 206 708 196 713 180 705Z"/>
+      <path class="seam" d="M197 687L196 713 201 736 211 746M208 683L206 708 213 731 222 739M224 684L222 708 229 723"/>
+      <path class="blue" d="M183 666L169 685 170 706 184 720Q194 714 188 699L194 685"/>
+      <!-- Pylon and shoulder fairing -->
+      <path class="blue" d="M78 218L116 166 137 39Q138 31 145 30L187 21Q191 20 191 26L192 172Q217 211 210 279L194 325 173 341 138 289 112 269Z"/>
+      <path class="shade" d="M189 25L190 172Q217 212 208 278L193 323 173 337 166 287 184 228 171 189 164 51Z"/>
+      <path class="white" d="M151 28L190 21 191 147Z"/>
+      <path class="seam" d="M116 166L152 170 192 172M152 170L157 210"/>
+      <path class="blue" d="M85 222L116 166Q139 184 174 200L197 235 193 260Q192 272 182 274L147 284 124 328Q121 334 117 327L101 301Z"/>
+      <path class="shade" d="M87 222L114 172 136 219 128 251 122 324 103 300Z"/>
+      <path class="joint" d="M158 211L174 221 166 253 147 260 149 228Z"/>
+      <path class="seam" d="M116 166L136 219 158 211M147 260L128 251 121 332"/>
+    </g>
+    <g id="side">
+      <use xlink:href="#leg"/>
+      <use xlink:href="#arm"/>
+    </g>
+  </defs>
+  <g stroke="#121522" stroke-width="2.35" stroke-linejoin="round" stroke-linecap="round">
+    <use xlink:href="#side"/>
+    <use xlink:href="#side" transform="scale(-1 1)"/>
+    <!-- Pelvis and interlocking abdominal plates -->
+    <path class="joint" d="M-81 326H81L63 449 80 518 42 558 25 639 0 656-25 639-42 558-80 518-63 449Z"/>
+    <path class="blue" d="M-67 454Q0 548 67 454L79 509Q32 546 29 607L22 646 0 666-22 646-29 607Q-32 546-79 509Z"/>
+    <path class="shade" d="M-64 464L0 507 64 464 68 484 18 555 0 595-27 543-74 503Z"/>
+    <path class="seam" d="M-29 607L-12 585H12L29 607M0 595V658"/>
+    <path class="blue" d="M-74 396H74L68 453Q43 472 8 524Q0 535-8 524Q-43 472-68 453Z"/>
+    <path class="shade" d="M-72 406L0 476 72 406 67 430 0 514-67 427Z"/>
+    <path class="joint" d="M-74 393L0 458 74 393 72 414Q38 434 8 476Q0 486-8 476Q-38 434-72 414Z"/>
+    <path class="blue" d="M-91 322H91L78 389Q45 410 10 457Q0 470-10 457Q-45 410-78 389Z"/>
+    <path class="shade" d="M-88 329L0 392 88 329 78 366 0 449-78 368Z"/>
+    <path class="joint" d="M-88 334L0 374 88 334 85 353Q42 364 11 399Q0 410-11 399Q-42 364-85 353Z"/>
+    <!-- Collar and chest -->
+    <path class="blue" d="M-106 281L-116 206-51 170H51L116 206 106 281Z"/>
+    <path class="joint" d="M-33 151L33 151 54 218 93 246 0 305-93 246-54 218Z"/>
+    <path fill="#9b4139" d="M-92 248L-52 224-32 183-17 232 0 248 17 232 32 183 52 224 92 248 0 289Z"/>
+    <path class="seam" d="M-52 224L0 283 52 224M0 248V283"/>
+    <path class="blue" d="M-112 252L-87 238Q-45 241-15 255L0 275 15 255Q45 241 87 238L112 252 105 315Q103 335 92 338L52 348 10 386Q0 396-10 386L-52 348-92 338Q-103 335-105 315Z"/>
+    <path class="shade" d="M-110 253L-73 263 0 312 73 263 110 253 105 296 53 329 0 388-53 329-105 296Z"/>
+    <path class="joint" d="M-110 265Q-47 276 0 315Q47 276 110 265L109 277Q57 287 8 325Q0 331-8 325Q-57 287-109 277Z"/>
+    <path class="olive" d="M-107 298L-69 309-46 332-99 325ZM107 298L69 309 46 332 99 325Z"/>
+    <path class="rim" d="M-11 261L0 277 11 261 0 304ZM-6 332L0 336 6 332 0 379ZM-5 408L0 414 5 408 0 437ZM-4 485L0 491 4 485 0 511Z"/>
+    <!-- Single optical unit, brow cover, side panels and chin -->
+    <path class="blue" d="M-46 148Q-50 117-37 98Q-25 84 0 84T37 98Q50 117 46 148L41 181 29 191 0 184-29 191-41 181Z"/>
+    <path class="shade" d="M-43 126L-25 130Q0 119 25 130L43 126 28 169 35 184 28 190H-28L-35 184-28 169Z"/>
+    <path class="white" d="M-43 111L-32 116-36 153-41 181Q-51 147-43 111ZM43 111L32 116 36 153 41 181Q51 147 43 111Z"/>
+    <ellipse cy="92" rx="21" ry="8" fill="#99d1cd"/>
+    <ellipse cy="92" rx="16" ry="4" fill="#37ae75" stroke="none"/>
+    <ellipse cy="111" rx="18" ry="9" class="white"/>
+    <path class="seam" d="M-17 114L17 107M-33 126L-20 133M33 126L20 133"/>
+    <path class="joint" d="M-26 156L-15 136Q0 122 15 136L26 156 15 175 13 198H-13L-15 175Z"/>
+    <path class="olive" d="M-22 155L-12 142H12L22 155 16 165 9 166 11 188H-11L-9 166-16 165Z"/>
+    <circle cy="145" r="13" fill="#ef9758"/>
+    <circle cy="145" r="8.5" fill="#e64c33" stroke="none"/>
+    <circle cy="145" r="4" class="joint" stroke="none"/>
+    <path class="seam" d="M0 160V179M-25 156L-12 164M25 156L12 164"/>
+    <path class="olive" d="M-11 182Q0 175 11 182L7 207H-7Z"/>
+  </g>
+</svg>
