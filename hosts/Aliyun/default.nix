@@ -77,7 +77,7 @@ in
     mv "$tmp" "$destination"
   '';
 
-  # Sub2API 已启用；Aliyun 是共享 PostgreSQL/Redis 后端。
+  # Sub2API 已启用；使用本机 PostgreSQL/Redis 后端。
   services.sub2api.enable = true;
 
   # kiro-rs：Kiro 订阅 → Anthropic API 反代（模型目录已补齐 kiro.dev 最新版）。

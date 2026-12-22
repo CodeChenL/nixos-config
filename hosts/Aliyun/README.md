@@ -1,5 +1,33 @@
 # ChenAliyun（api.nenorei.cn）
 
+## Sub2API 升级与热重载
+
+通过 NixOS 切换版本，不用 Web 后台覆盖只读的 Nix store。**首次从旧 unit 切到
+v0.2.31 会重启服务**，请留维护窗口。之后若只改 Sub2API 包，`nixos-rebuild switch`
+会先切换 `/run/current-system/sw/bin/sub2api`，再通知常驻 supervisor 启动新 worker；
+新 worker 就绪后，旧 worker 默认最多用 600 秒排空在途请求。修改 unit 中的环境变量
+等配置仍走重启；单独修改 `EnvironmentFile` 内容也需要重启服务才能生效。
+
+手动轮换 worker 用 `sudo systemctl reload sub2api`。命令返回只表示已发送信号，
+不表示新 worker 已就绪。后续热重载/手动 reload 前后（首次迁移重启除外）`MainPID`
+应不变，日志应有 `Blue-green switch complete`，新 worker 的可执行文件应指向目标版本。
+
+```sh
+pid=$(systemctl show sub2api -p MainPID --value)
+echo "supervisor=$pid target=$(readlink -f /run/current-system/sw/bin/sub2api)"
+for worker in $(pgrep -P "$pid"); do sudo readlink "/proc/$worker/exe"; done
+journalctl -u sub2api -n 100 --no-pager | grep -F 'Blue-green switch complete'
+```
+
+热切换只更新 worker；若需要更新 supervisor 本身，在维护窗口执行
+`sudo systemctl restart sub2api`。涉及非向后兼容数据库迁移的版本，也应先在维护窗口
+备份数据库并用 `systemctl restart sub2api` 切换，不依赖蓝绿热重载。
+
+回滚到 **v0.2.31 之前**的版本必须在维护窗口完成：`ExecReload` 会先执行目标二进制的
+`-graceful-check`，发现旧版本不支持时拒绝 reload 并提示手工
+`sudo systemctl restart sub2api`，不会发送 SIGUSR2；legacy 版本运行期间不要手动 reload。
+回滚程序版本不等于回滚数据库迁移。
+
 ## PostgreSQL 大版本迁移（17 → 18，2026-12-06 已完成一次）
 
 `services.postgresql.dataDir` 固定为 `/var/lib/postgresql/data`，并显式钉住

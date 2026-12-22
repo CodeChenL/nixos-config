@@ -73,14 +73,27 @@ EOF
     chmod 600 ${secretsDir}/env
   '';
 
+  reloadScript = pkgs.writeShellScript "sub2api-reload" ''
+    set -eu
+    # Refuse to signal legacy binaries (pre-0.2.31) which do not handle SIGUSR2 safely.
+    if [ "$(/run/current-system/sw/bin/sub2api -graceful-check 2>/dev/null || true)" != "sub2api-graceful-v1" ]; then
+      echo "sub2api: target binary does not support graceful reload; run 'systemctl restart sub2api' in a maintenance window" >&2
+      exit 1
+    fi
+    exec ${pkgs.coreutils}/bin/kill -USR2 "$1"
+  '';
+
   # systemd service 配置
   sub2apiConfig = {
     Type = "simple";
     User = "sub2api";
     Group = "sub2api";
-    ExecStart = "${package}/bin/sub2api";
+    # The supervisor resolves this symlink again for each new worker.
+    ExecStart = "/run/current-system/sw/bin/sub2api";
+    ExecReload = "${reloadScript} $MAINPID";
     WorkingDirectory = "/var/lib/sub2api";
-    Restart = "on-failure";
+    KillMode = "mixed";
+    Restart = "always";
     RestartSec = 5;
 
     # 安全加固
@@ -121,6 +134,8 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    environment.systemPackages = [ package ];
+
     # PostgreSQL
     services.postgresql = lib.mkIf (!cfg.externalDatabase) {
       enable = true;
@@ -158,6 +173,8 @@ in
         ++ lib.optional (!cfg.externalDatabase) "redis.service";
       requires = [ "sub2api-setup.service" ];
       wantedBy = [ "multi-user.target" ];
+      # Package-only changes reload workers; unit/environment changes restart the supervisor.
+      reloadTriggers = [ package ];
 
       path = [
         pkgs.openssl

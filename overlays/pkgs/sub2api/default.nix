@@ -1,11 +1,10 @@
 { inputs, final, prev }:
 let
-  version = "0.2.28";
+  version = "0.2.32";
   src = prev.fetchurl {
     url = "https://github.com/Wei-Shaw/sub2api/releases/download/v${version}/sub2api_${version}_linux_amd64.tar.gz";
-    # 2026-12-08：官方 checksums.txt 校验 sha256=f6c603fcc6b4f98db85105cf2479ffacb36629d361eb1c27f1d758b58c31b75d，
-    # 与 nix store prefetch-file 实测一致（下载中途断过一次、续传后仍与官方一致）。
-    hash = "sha256-9sYD/Ma0+Y24UQXPJHn/rLNmKdNh6xwn8ddYtYwxt10=";
+    # 官方 checksums.txt：sha256=1b27bf4ace5b41ac80152f5a6e87ca55a176ca7f76c4e83ddbb27016659ceb5d。
+    hash = "sha256-Gye/Ss5bQayAFS9abofKVaF2yn92xOg927JwFmWc610=";
   };
 in
 prev.stdenv.mkDerivation {
