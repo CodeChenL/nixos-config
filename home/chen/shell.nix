@@ -107,6 +107,151 @@
         fi
         _flash_url "$1" "$2" "${pkgs.coreutils}/bin/cat"
       }
+
+      # 开关 OpenCode 的 openai-context-caps 插件（改了 ~/.config/opencode/opencode.jsonc
+      # 后 OpenCode 会自动热重载；支持带注释的 JSONC，修改时规范化为 JSON）。
+      # 用法：opencode-caps on|off|toggle|status
+      opencode-caps() {
+        local node=${pkgs.nodejs}/bin/node
+        local f="$HOME/.config/opencode/opencode.jsonc"
+        local r="-opencode.provider.openai-context-caps"
+        local cmd="status"
+        [ $# -gt 0 ] && cmd="$1"
+        case "$cmd" in
+          on|off|toggle|status) ;;
+          *)
+            echo "usage: opencode-caps <on|off|toggle|status>" >&2
+            return 2
+            ;;
+        esac
+        "$node" - "$f" "$r" "$cmd" <<'NODE'
+const fs = require("node:fs");
+const path = require("node:path");
+const [file, plugin, cmd] = process.argv.slice(2);
+
+function parseJsonc(text) {
+  let stripped = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inString) {
+      stripped += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      stripped += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n") i += 1;
+      i -= 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i + 1 < text.length && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+      i += 1;
+      continue;
+    }
+    stripped += ch;
+  }
+  let out = "";
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < stripped.length; i += 1) {
+    const ch = stripped[i];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < stripped.length && /\s/.test(stripped[j])) j += 1;
+      if (stripped[j] === "}" || stripped[j] === "]") continue;
+    }
+    out += ch;
+  }
+  return JSON.parse(out);
+}
+
+let raw = "";
+let exists = false;
+try {
+  raw = fs.readFileSync(file, "utf8");
+  exists = raw.trim().length > 0;
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+let data = {};
+if (exists) {
+  try {
+    data = parseJsonc(raw);
+  } catch (error) {
+    console.error("opencode-caps: " + file + " is not valid JSONC: " + error.message);
+    process.exit(1);
+  }
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    console.error("opencode-caps: " + file + " must contain a JSON object");
+    process.exit(1);
+  }
+}
+const plugins = Array.isArray(data.plugins) ? data.plugins : [];
+const disabled = plugins.includes(plugin);
+if (cmd === "status") {
+  console.log(disabled
+    ? "openai-context-caps: disabled (full models.dev window)"
+    : "openai-context-caps: enabled (GPT caps active)");
+  process.exit(0);
+}
+let next = data;
+let changed = false;
+const action = cmd === "toggle" ? (disabled ? "on" : "off") : cmd;
+if (action === "on" && disabled) {
+  next = { ...data, plugins: plugins.filter((entry) => entry !== plugin) };
+  if (next.plugins.length === 0) delete next.plugins;
+  changed = true;
+} else if (action === "off" && !disabled) {
+  next = { ...data, plugins: [...plugins.filter((entry) => entry !== plugin), plugin] };
+  changed = true;
+}
+if (changed) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  let mode = 0o600;
+  try {
+    mode = fs.statSync(file).mode & 0o777;
+  } catch {}
+  const tmp = file + ".tmp-" + process.pid;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode });
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    try { fs.unlinkSync(tmp); } catch {}
+    console.error("opencode-caps: failed to update " + file + ": " + error.message);
+    process.exit(1);
+  }
+}
+console.log(action === "on"
+  ? "openai-context-caps enabled (GPT caps active)"
+  : "openai-context-caps disabled (full models.dev window)");
+NODE
+      }
+      complete -W "on off toggle status" opencode-caps
     '';
   };
 }

@@ -1,34 +1,27 @@
 { final, prev, ... }:
 
 let
-  # 3.0.10 = commit d78adcea1dc4（2026-11-29，上游未打 tag，沿用"版本=commit"惯例；
-  # 含 config hook 去 Bun global 修复、skills autoinvoke_skills 配置项、zellij 堆叠修复）。
-  version = "3.0.10";
+  # 3.0.9 = commit 6876d19（2026-12-21，上游 HEAD）。
+  version = "3.0.9";
   bun = final.unstable.bun;
   # 宿主（opencode-v2）编译期 catalog：github.com/anomalyco/opencode 的
   # package.json → workspaces.catalog。@opentui/* 与 solid-js 由 TUI 宿主与插件
   # 共享进程全局状态（OPENTUI_* 环境变量注册表），必须与宿主内嵌版本完全一致，
   # 否则 TUI 插件加载时报 "already registered with different configuration"。
-  # 当前对应 nixpkgs 官方 opencode 2.4.4 的 catalog（@opentui 0.9.12 / solid-js
-  # 1.9.17）。注意：hostCatalog 必须与实际宿主版本一致——2.4.5 是 0.9.13、
-  # 2.4.4 是 0.9.12、2.4.3 是 0.9.9；solid-js 三版未动。
+  # 当前对应 opencode 2.6.6 的 catalog（@opentui 0.9.18 / solid-js 1.9.17）。
+  # 注意：hostCatalog 必须与实际宿主版本一致；opencode 2.4.4 是 0.9.12、
+  # 2.4.5 是 0.9.13、2.6.4/2.6.6 是 0.9.18，solid-js 这几版未动。
   # 升级宿主版本时须按对应 tag 的 package.json 同步更新这三个值。
   hostCatalog = {
-    "@opentui/core" = "0.9.12";
-    "@opentui/solid" = "0.9.12";
+    "@opentui/core" = "0.9.18";
+    "@opentui/solid" = "0.9.18";
     "solid-js" = "1.9.17";
   };
   src = prev.fetchzip {
-    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/d78adcea1dc4";
+    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/6876d1926ae82b2c7d1e92d934dce5e616f5e395";
     extension = "tar.gz";
-    hash = "sha256-CRjNOriVrzQQ8smx42zubOF72TwhtGA8rATgKENAC3g=";
+    hash = "sha256-+UiWPVw9hSdIxyRkAe2arNxbXd99sC6C6FusyGA803Y=";
   };
-  # OpenCode v2's session inbox admits ONE queued entry per turn boundary, so
-  # each queued internal initiator (task_report updates, terminal notices) costs
-  # its own model turn / cached-prefix reread. Coalesce them per session at
-  # submission: while the parent is busy they accumulate and flush as one
-  # combined wake after idle — one entry, one model request per batch.
-  patches = [ ./internal-initiator-coalescing.patch ];
   nodeModules = prev.stdenvNoCC.mkDerivation {
     pname = "oh-my-opencode-slim-deps";
     inherit version src;
@@ -47,12 +40,11 @@ let
     '';
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
-    outputHash = "sha256-TjIX01IZyvGNhs/vwjhmZfLFHTXjDit+HX7/mcQ2i+w=";
+    outputHash = "sha256-4qbZuY8kEfab+P6whn+XVwgCro6x5sjVfhwC00zCgr8=";
   };
   package = prev.stdenvNoCC.mkDerivation {
     pname = "oh-my-opencode-slim";
-    inherit version src patches;
-    patchFlags = [ "-p1" "--fuzz=0" ];
+    inherit version src;
     nativeBuildInputs = [ bun prev.nodejs prev.jq ];
     dontConfigure = true;
     dontFixup = true;
@@ -136,7 +128,7 @@ let
       bun test src/hooks/foreground-fallback/index.test.ts
       bun test src/index.test.ts -t "host"
       bun test src/v2/client-shim.test.ts
-      bun test src/config/schema.test.ts src/config/model-resolution.test.ts src/agents/index.test.ts src/utils/background-task-concurrency.test.ts
+      bun test src/config/schema.test.ts src/config/model-resolution.test.ts src/agents/index.test.ts
       node --check dist/index.js
       node --check dist/server/index.js
       runHook postCheck
@@ -172,7 +164,7 @@ prev.runCommand "oh-my-opencode-slim-${version}.tgz"
   {
     nativeBuildInputs = [ prev.gnutar prev.gzip ];
     passthru = {
-      inherit version src patches nodeModules package;
+      inherit version src nodeModules package;
       skills = "${package}/src/skills";
     };
   }

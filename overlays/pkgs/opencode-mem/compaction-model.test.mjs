@@ -8,14 +8,21 @@ const bundle = process.env.MEM_BUNDLE;
 assert.equal(typeof bundle, "string", "MEM_BUNDLE must name the built plugin");
 const source = String(readFileSync(bundle, "utf8"));
 // 2.39.0 起 formatMemoriesForCompaction 依赖 bundle 外部的纯函数模块
-// memory-provenance.js：2.x 在 services/，3.0.3 移到 memory/。按实际布局加载真实源码，
-// 以保持测试对发行物的忠实（硬编码单一路径会在目录重组时误报 ENOENT）。
+// memory-provenance.js：2.x 在 services/，3.0.3 移到 memory/。3.2.0 起
+// compaction / session 逻辑进一步拆到 runtime/events.js 与 runtime/sessions.js。
+// 按实际布局加载真实源码，以保持测试对发行物的忠实。
+const distDir = dirname(bundle);
 const provenancePath = [
-  join(dirname(bundle), "memory", "memory-provenance.js"),
-  join(dirname(bundle), "services", "memory-provenance.js"),
+  join(distDir, "memory", "memory-provenance.js"),
+  join(distDir, "services", "memory-provenance.js"),
 ].find((candidate) => existsSync(candidate));
 assert.ok(provenancePath, "memory-provenance.js not found next to the bundle");
 const provenanceSource = String(readFileSync(provenancePath, "utf8")).replace(/^export /gm, "");
+const modularEventsPath = join(distDir, "runtime", "events.js");
+const modularSessionsPath = join(distDir, "runtime", "sessions.js");
+const modularLayout = existsSync(modularEventsPath) && existsSync(modularSessionsPath);
+const eventsSource = modularLayout ? String(readFileSync(modularEventsPath, "utf8")) : source;
+const sessionsSource = modularLayout ? String(readFileSync(modularSessionsPath, "utf8")) : source;
 const sessionID = "compacted-fixture";
 const directory = "/fixture/project";
 const model = { providerID: "session-provider", id: "session-model" };
@@ -31,32 +38,52 @@ const functions = [
   "unwrapSdkData", "resolveSessionAgent", "resolveSessionModel",
   "normalizeTagsKey", "stripMatchingEmbeddedTagsFooter", "formatMemoriesForCompaction",
 ].map((name) => {
-  const match = new RegExp(`^(?:export )?(?:async )?function ${name}\\(`, "m").exec(source);
-  assert.ok(match, `missing bundled function ${name}`);
-  const end = source.indexOf("\n}", match.index);
+  const candidates = [sessionsSource, eventsSource];
+  const found = candidates
+    .map((text) => ({ text, match: new RegExp(`^(?:export )?(?:async )?function ${name}\\(`, "m").exec(text) }))
+    .find(({ match }) => match);
+  assert.ok(found, `missing bundled function ${name}`);
+  const { text, match } = found;
+  const end = text.indexOf("\n}", match.index);
   assert.ok(end > match.index, `missing closing brace for ${name}`);
-  return source.slice(match.index, end + 2).replace(/^export /, "");
+  return text.slice(match.index, end + 2).replace(/^export /, "");
 }).join("\n");
 // event hook 的两种发行物形态（2.x bundle 内对象属性 / 3.0.3 起 startMemoryRuntime 内的
 // `if (event.type === ...)` 分支），都归一化为可直接调用的 `async ({ event }) => {...}`。
 let eventHook;
-const legacyStart = source.indexOf("        event: async (input) => {");
+const legacyStart = eventsSource.indexOf("        event: async (input) => {");
 if (legacyStart >= 0) {
   // 2.x：`event: async (input) => { ... },` 是对象属性，input.event 即事件本体。
-  const legacyEnd = source.indexOf("\n        },\n    };\n};", legacyStart);
+  const legacyEnd = eventsSource.indexOf("\n        },\n    };\n};", legacyStart);
   assert.ok(legacyEnd > legacyStart, "missing end of bundled event hook");
-  eventHook = `({${source.slice(legacyStart, legacyEnd + "\n        },".length)}}).event`;
+  eventHook = `({${eventsSource.slice(legacyStart, legacyEnd + "\n        },".length)}}).event`;
+} else if (modularLayout) {
+  // 3.2.0：createEventHandler 返回 async (input) => { const event = input.event; ... }，
+  // compaction 分支在该函数内，使用闭包里的 ctx/directory/CONFIG 等，故包一层
+  // `({ event }) =>` 并保留分支代码。
+  const branchStart = eventsSource.indexOf('        if (event.type === "session.compaction.ended") {');
+  assert.ok(branchStart >= 0, "missing compaction branch in the modular runtime");
+  const branchEnd = eventsSource.indexOf(
+    '\n            catch (error) {\n                log("Compaction handler error", { error: String(error) });\n            }\n        }',
+    branchStart,
+  );
+  assert.ok(branchEnd > branchStart, "missing end of compaction branch");
+  const block = eventsSource.slice(
+    branchStart,
+    branchEnd + '\n            catch (error) {\n                log("Compaction handler error", { error: String(error) });\n            }\n        }'.length,
+  );
+  eventHook = `async ({ event }) => {\n${block}\n}`;
 } else {
   // 3.0.3：compaction 逻辑位于 `if (event.type === "session.compaction.ended") {` 分支，
   // 事件由外层 handleEvent 解构传入，故包一层 `({ event }) =>` 并直接调用。
-  const branchStart = source.indexOf('            if (event.type === "session.compaction.ended") {');
+  const branchStart = eventsSource.indexOf('            if (event.type === "session.compaction.ended") {');
   assert.ok(branchStart >= 0, "missing compaction branch in the runtime");
-  const branchEnd = source.indexOf(
+  const branchEnd = eventsSource.indexOf(
     '\n                    log("Compaction handler error", { error: String(error) });\n                }\n            }\n        },',
     branchStart,
   );
   assert.ok(branchEnd > branchStart, "missing end of compaction branch");
-  const block = source.slice(
+  const block = eventsSource.slice(
     branchStart,
     branchEnd + '\n                    log("Compaction handler error", { error: String(error) });\n                }\n            }'.length,
   );

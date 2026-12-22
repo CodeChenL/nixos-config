@@ -10,20 +10,21 @@
 #
 # 2.28.3 的 dist/plugin.js 已双导出 `{ ...OpenCodeMemPluginV2, id, server }`：default.setup
 # 供 OpenCode v2 loader 使用，server 供 v1，兼容 v2。3.0.3 的 plugin.js 改为从
-# ./host/plugin.js 聚合（233 字节），index.js 仍是自包含 bundle。
+# ./host/plugin.js 聚合（233 字节）。3.2.0 起 index.js 改为按 runtime/events、
+# runtime/sessions、memory/* 等模块拆分；compaction 回归测试同步适配模块布局。
 #
 # 原 compaction-model.patch（压缩后注入 "Restored Session Memory" 时显式带上会话当前
 # model/variant，避免自带模型的 agent 把会话切走）已由上游 PR tickernelz/opencode-mem#326
 # 合入 2.27.0+，故不再打补丁。compaction-model.test.mjs 转为回归守护上游合入后的行为：
 # 注入内容带会话当前 model/variant（"default" variant 按 OpenCode 归一化省略）。
 let
-  version = "3.0.3";
+  version = "3.2.0";
 in
 prev.runCommand "opencode-mem-${version}.tgz"
   {
     src = prev.fetchurl {
       url = "https://registry.npmjs.org/opencode-mem/-/opencode-mem-${version}.tgz";
-      hash = "sha256-7aROgPaFw27SMsdZ5pQRdHIlKfA9Q6joIlYwekogerA=";
+      hash = "sha256-O2VUhVw7tE9m+eVJUZOO5DaLoarFsw4OwJJyZSrjMgs=";
     };
     nativeBuildInputs = [ prev.gnutar prev.gzip prev.nodejs ];
     passthru = { inherit version; };

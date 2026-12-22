@@ -1,0 +1,53 @@
+--- a/packages/ai/src/providers/minimax.ts
++++ b/packages/ai/src/providers/minimax.ts
+@@ -9,9 +9,13 @@
+ import { Protocol } from "../route/protocol.js"
+ import type { LLMRequest } from "../schema/index.js"
+ 
++export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max" | (string & {})
++
+ export type MessagesOptionsInput = {
+   /** M3 defaults to disabled; M2.x always thinks. */
+   readonly thinking?: { readonly type: "adaptive" | "disabled" }
++  /** Thinking depth for M3.1-Flash and M4. Sent as `output_config.effort`. */
++  readonly effort?: ReasoningEffort
+   readonly metadata?: AnthropicMessages.OptionsInput["metadata"]
+ }
+ 
+--- a/packages/ai/test/provider-options/minimax.types.ts
++++ b/packages/ai/test/provider-options/minimax.types.ts
+@@ -26,9 +26,14 @@
+ })
+ 
+ ai.request({
+-  model: minimax.model("MiniMax-M3"),
++  model: minimax.model("MiniMax-M3.1-Flash"),
+   prompt: "Hello",
+-  // @ts-expect-error MiniMax Messages has no documented effort setting.
++  native: { effort: "high" },
++})
++ai.request({
++  model: minimax.model("MiniMax-M3", { api: "responses" }),
++  prompt: "Hello",
++  // @ts-expect-error Responses uses reasoningEffort rather than the Messages effort option.
+   native: { effort: "high" },
+ })
+ ai.request({
+--- a/packages/ai/test/provider/minimax.test.ts
++++ b/packages/ai/test/provider/minimax.test.ts
+@@ -85,6 +85,15 @@
+       )
+       expect(messages.body.thinking).toEqual({ type: "adaptive" })
+       expect(messages.body.output_config).toBeUndefined()
++      const effort = yield* compileRequest(
++        ai.request({
++          model: minimax.model("MiniMax-M3.1-Flash"),
++          prompt: "Hello",
++          native: { effort: "low" },
++        }),
++      )
++      expect(effort.body.output_config).toEqual({ effort: "low" })
++      expect(effort.body.thinking).toBeUndefined()
+       const chat = yield* compileRequest(
+         ai.request({
+           model: minimax.model("MiniMax-M3", { api: "chat-completions" }),

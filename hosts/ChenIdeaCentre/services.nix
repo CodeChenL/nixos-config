@@ -1,6 +1,56 @@
 { pkgs, ... }:
 
+let
+  opencodeCaddyfile = pkgs.writeTextDir "Caddyfile" ''
+    {
+      skip_install_trust
+      auto_https disable_redirects
+      admin off
+      log {
+        level ERROR
+      }
+      default_sni 127.0.0.1
+    }
+
+    https://:4097 {
+      bind 127.0.0.1
+      tls internal {
+        on_demand
+      }
+      reverse_proxy 127.0.0.1:4098
+    }
+  '';
+in
 {
+  # ── OpenCode Web（HTTP/HTTPS 双协议，固定 0.0.0.0:4096）──────────
+  # sslh 在 0.0.0.0:4096 按首包分流：HTTP 直转 OpenCode 127.0.0.1:4098，
+  # TLS 转 Caddy 127.0.0.1:4097（internal CA 按 SNI 动态签发，IP 访问使用
+  # default_sni 127.0.0.1）。监听地址固定，不随网卡/IP 变化重载或重启。
+  services.caddy = {
+    enable = true;
+    configFile = "${opencodeCaddyfile}/Caddyfile";
+  };
+  services.sslh = {
+    enable = true;
+    listenAddresses = [ "0.0.0.0" ];
+    port = 4096;
+    settings = {
+      timeout = 2;
+      protocols = [
+        {
+          name = "http";
+          host = "127.0.0.1";
+          port = "4098";
+        }
+        {
+          name = "tls";
+          host = "127.0.0.1";
+          port = "4097";
+        }
+      ];
+    };
+  };
+
   # ── 传感器 ──────────────────────────────────────────────────────
   hardware.sensor.iio.enable = true;
 

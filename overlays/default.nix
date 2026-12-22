@@ -341,8 +341,15 @@ in
   mixed-proxy-rs = import ./pkgs/mixed-proxy-rs { inherit inputs final prev; };
   opencode-mem = import ./pkgs/opencode-mem { inherit inputs final prev; };
   opencode-antigravity-acp = import ./pkgs/opencode-antigravity-acp { inherit inputs final prev; };
+  opencode-quota = import ./pkgs/opencode-quota { inherit inputs final prev; };
   opencode-approval = import ./pkgs/opencode-approval { inherit prev; };
-  opencode-v2 = import ./pkgs/opencode-v2 { inherit prev final; };
+  # OpenCode Browse（agent 侧 CLI/MCP relay）：官方只发布 linux-x64 等预编译包，
+  # 非 x86_64-linux 主机置 null（home 侧按此判定是否启用）。
+  opencode-browse =
+    if prev.stdenv.hostPlatform.system == "x86_64-linux"
+    then import ./pkgs/opencode-browse { inherit final prev; }
+    else null;
+  opencode-v2 = import ./pkgs/opencode-v2 { inherit inputs prev final; };
   oh-my-opencode-slim = import ./pkgs/oh-my-opencode-slim { inherit inputs final prev; };
   zeron = import ./pkgs/zeron { inherit inputs final prev; };
 }

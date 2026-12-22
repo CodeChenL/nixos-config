@@ -8,6 +8,61 @@
 
 let
   slimPlugin = "oh-my-opencode-slim@file:${pkgs.oh-my-opencode-slim}";
+  quotaSettingsEqual = pkgs.writeText "opencode-quota-settings-equal.py" ''
+    import json
+    import sys
+
+    def load_jsonc(path):
+        text = open(path, encoding="utf-8").read()
+        out = []
+        i = 0
+        in_string = False
+        escaped = False
+        while i < len(text):
+            ch = text[i]
+            nxt = text[i + 1] if i + 1 < len(text) else ""
+            if in_string:
+                out.append(ch)
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_string = False
+                i += 1
+                continue
+            if ch == '"':
+                in_string = True
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "/" and nxt == "/":
+                i += 2
+                while i < len(text) and text[i] != "\n":
+                    i += 1
+                continue
+            if ch == "/" and nxt == "*":
+                i += 2
+                while i + 1 < len(text) and not (text[i] == "*" and text[i + 1] == "/"):
+                    i += 1
+                i += 2
+                continue
+            if ch == ",":
+                j = i + 1
+                while j < len(text) and text[j] in " \t\r\n":
+                    j += 1
+                if j < len(text) and text[j] in "}]":
+                    i += 1
+                    continue
+            out.append(ch)
+            i += 1
+        return json.loads("".join(out))
+
+    try:
+        sys.exit(0 if load_jsonc(sys.argv[1]) == load_jsonc(sys.argv[2]) else 1)
+    except Exception:
+        sys.exit(1)
+  '';
   opencodeServerPasswordFile = "${config.xdg.stateHome}/opencode/web-password";
   opencodeServerLauncher = pkgs.writeShellScript "opencode-serve" ''
     set -eu
@@ -57,15 +112,22 @@ PY
     # --service = 占据"共享后台服务"槽位并注册到 ~/.local/state/opencode/service.json：
     # 所有 opencode CLI/TUI/api/pair 通过服务发现自动连接本进程（含鉴权），
     # 裸 `opencode` 即默认连本服务，客户端零配置。
+    # 后端固定监听 127.0.0.1:4098；对外 0.0.0.0:4096 由 sslh 固定分流
+    # HTTP→4098 / TLS→Caddy 127.0.0.1:4097，不随 IP 变化重载。
     exec ${pkgs.opencode-v2}/bin/opencode serve --service \
-      --hostname 0.0.0.0 \
-      --port 4096 \
+      --hostname 127.0.0.1 \
+      --port 4098 \
       --print-logs \
       --log-level info
   '';
   ghidraMcpEnabled =
     (osConfig.networking.hostName or null) == "ChenIdeaCentre"
     && pkgs.stdenv.hostPlatform.system == "x86_64-linux";
+  # OpenCode Browse 的 agent 侧（CLI/MCP relay）：只有装了浏览器扩展的桌面主机
+  # 启用；扩展本身是浏览器里的手工安装项，不在声明范围内。
+  browseEnabled =
+    (osConfig.networking.hostName or null) == "ChenIdeaCentre"
+    && (pkgs.opencode-browse or null) != null;
 in
 {
   # opencode-web.service 自 2026-11-05 起以 `serve --service` 占据共享服务槽位：
@@ -74,12 +136,16 @@ in
   home.sessionVariables = {
     OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS = "true";
     OPENCODE_ENABLE_EXA = "1";
+    # opencode-quota 的 Google AGY (ACP) 未使用 opencode-agy-auth companion，
+    # 走 agy CLI 账号查询（agy usage --json）；服务端显式指定绝对路径。
+    OPENCODE_QUOTA_AGY_CLI = "1";
+    OPENCODE_AGY_PATH = "${pkgs.antigravity-cli}/bin/agy";
   };
   home.packages = [
     (pkgs.writeShellScriptBin "ocs" ''
       set -eu
 
-      url="http://127.0.0.1:4096"
+      url="http://127.0.0.1:4098"
       password_file=${lib.escapeShellArg opencodeServerPasswordFile}
 
       if [ "''${1:-}" = "--url" ]; then
@@ -99,7 +165,10 @@ in
       # v2 无 attach 子命令：根命令 --server 即连接指定服务端打开 TUI。
       exec ${pkgs.opencode-v2}/bin/opencode --server "$url" "$PWD" "$@"
     '')
-  ];
+  ]
+  # browse CLI 本体（`browse pair` / `browse status` 等手工命令用；MCP 走下方
+  # opencode.json 里的 store 绝对路径）。
+  ++ lib.optional browseEnabled pkgs.opencode-browse;
 
   # ── OpenCode 声明式配置 ───────────────────────────────────────
   # opencode.json: 模型、插件、行为配置（不含密钥，activation 经 V2 API 同步）
@@ -122,6 +191,9 @@ in
         # 工具循环）在消费者账号下有争议，需要时切 Pure ACP 或走
         # GEMINI_API_KEY 认证路径。
         "opencode-antigravity-acp@file:${pkgs.opencode-antigravity-acp}"
+        # 套餐额度/用量：Web/Desktop 的 `/quota` 聊天报告 + TUI 侧栏/状态栏；
+        # AGY ACP 走上面的 agy CLI 查询，不支持 companion 认证路径。
+        "@slkiser/opencode-quota@file:${pkgs.opencode-quota}"
       ];
       update = "disable";
       default_agent = "orchestrator";
@@ -171,6 +243,15 @@ in
               execution = 300000;
             };
           };
+        }) // (lib.optionalAttrs browseEnabled {
+          # OpenCode Browse：让 agent 驱动本机真实浏览器（Edge 扩展）。
+          # 入口即 `browse mcp`（stdio，OpenCode 下默认 tools=plain）；relay 由 MCP
+          # 按需自启、默认只监听回环。扩展与 relay 的配对是一次性运行时动作
+          # （`browse pair` 出码 → 扩展选项页填码），配对状态不入声明。
+          browse = {
+            type = "local";
+            command = [ "${pkgs.opencode-browse}/bin/browse" "mcp" ];
+          };
         }) // {
           # CodeGraphContext（CGC）：本地代码→图数据库的语义查询
           # （调用链/依赖/死代码/原生 Cypher，Kuzu 嵌入式后端）。
@@ -209,40 +290,6 @@ in
           options = {
             maxRetries = 8;
             timeout = 600000;
-          };
-        };
-        # Xiaomi Token Plan (CN)：models.dev 目录只有 mimo-v2.6-pro/flash 的
-        # provider 条目，mimo-v2.6-pro-ultraspeed 缺登记（上游 overlay 404），
-        # 按 canonical 元数据手工补条目，slim 兜底链引用它时才可解析。
-        # 思考为 toggle 型（thinking.type=enabled|disabled），无变体。
-        "xiaomi-token-plan-cn" = {
-          models = {
-            "mimo-v2.6-pro-ultraspeed" = {
-              modelID = "mimo-v2.6-pro-ultraspeed";
-              name = "MiMo-V2.6-Pro-UltraSpeed";
-              family = "mimo-pro";
-              releaseDate = "2026-09-22";
-              capabilities = {
-                tools = true;
-                reasoning = {
-                  supported = true;
-                  toggle = true;
-                };
-                temperature = true;
-                input = [ "text" "image" "audio" "video" ];
-                output = [ "text" ];
-              };
-              limit = {
-                context = 1048576;
-                output = 131072;
-              };
-              # Token Plan 订阅制不计 token 价（与 mimo-v2.6-pro 目录条目同约定）。
-              cost = {
-                input = 0;
-                output = 0;
-                cache_read = 0;
-              };
-            };
           };
         };
         # Sub2API：Claude 订阅 → Anthropic 兼容端点（/v1/messages、/v1/models），
@@ -308,6 +355,51 @@ in
       cp "$src" "$HOME/.config/opencode/cli.json.tmp"
       chmod 600 "$HOME/.config/opencode/cli.json.tmp"
       mv -f "$HOME/.config/opencode/cli.json.tmp" "$dst"
+    fi
+  '';
+
+  # opencode-quota settings.jsonc：必须物化为普通文件（0600），不能是只读符号链接，
+  # 否则插件 /quota_settings 保存会失败。运行时改动可生效到下次 switch；长期设置改这里。
+  home.activation.materializeOpencodeQuotaSettings = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    src=${pkgs.writeText "opencode-quota-settings.json" (builtins.toJSON {
+      version = 6;
+      layout = {
+        barWidth = 6;
+        labelWidth = 6;
+        providerGap = 0;
+      };
+      providers = {
+        checking = {
+          minIntervalMs = 60000;
+        };
+      };
+      statusLine = {
+        home = true;
+      };
+      system = {
+        exportFile = false;
+      };
+      toast = {
+        afterQuestion = true;
+        afterReply = "always";
+        resetNotice = "all";
+      };
+    })}
+    dst="$HOME/.config/opencode/opencode-quota/settings.jsonc"
+    ${pkgs.coreutils}/bin/install -d -m 0700 "$(${pkgs.coreutils}/bin/dirname "$dst")"
+    # 语义相同则只校正权限（容忍插件写 JSONC 注释/重排版），否则 rename 就地替换
+    if [ -f "$dst" ] && [ ! -L "$dst" ] && ${pkgs.python3}/bin/python3 ${quotaSettingsEqual} "$src" "$dst" 2>/dev/null; then
+      ${pkgs.coreutils}/bin/chmod 600 "$dst"
+      ${pkgs.coreutils}/bin/chmod 700 "$(${pkgs.coreutils}/bin/dirname "$dst")"
+    else
+      tmp="$(${pkgs.coreutils}/bin/mktemp "$dst.XXXXXX")"
+      if ! ${pkgs.coreutils}/bin/cp "$src" "$tmp" \
+        || ! ${pkgs.coreutils}/bin/chmod 600 "$tmp" \
+        || ! ${pkgs.coreutils}/bin/mv -f "$tmp" "$dst"; then
+        ${pkgs.coreutils}/bin/rm -f "$tmp"
+        exit 1
+      fi
+      ${pkgs.coreutils}/bin/chmod 700 "$(${pkgs.coreutils}/bin/dirname "$dst")"
     fi
   '';
 
@@ -408,7 +500,7 @@ in
       maxMemories = 10;
       injectProfile = true;
     } // lib.optionalAttrs ((osConfig.networking.hostName or null) == "ChenIdeaCentre") {
-      # 以下密钥相关键**只在 ChenIdeaCentre 声明**：3.0.3 的 buildConfig 在模块导入期
+      # 以下密钥相关键**只在 ChenIdeaCentre 声明**：3.x 的 buildConfig 在模块导入期
       # 就解析 file://，文件不存在会直接抛错（实测），而其它主机（Asahi / Radxa / WSL /
       # Elish）没有这些 secrets 文件 —— 声明了插件就加载失败。
       #
@@ -492,6 +584,8 @@ in
         "OPENCODE_SERVER_USERNAME=chen"
         "OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true"
         "OPENCODE_ENABLE_EXA=1"
+        "OPENCODE_QUOTA_AGY_CLI=1"
+        "OPENCODE_AGY_PATH=${pkgs.antigravity-cli}/bin/agy"
       ];
     };
 

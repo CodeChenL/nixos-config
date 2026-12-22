@@ -1,18 +1,47 @@
 # OpenCode Slim
 
-OpenCode 使用 `oh-my-opencode-slim` 替代 OMO；宿主为 **opencode-v2 2.3.2**（Nix 自打包
-`overlays/pkgs/opencode-v2`）。上游 issue #51541（toggle 类模型无推理变体，含全部 MiMo）
-未修，mimo 字节补丁已**放弃**（无需 variant）；2026-11-26 MiMo UltraSpeed
-接回兜底链中段槽（opencode.nix 手工登记 provider 条目）。
-插件固定为 3.0.10（commit 39e783d，上游未打 tag）源码构建。系统已升级到 OpenCode v2；
+OpenCode 使用 `oh-my-opencode-slim` 替代 OMO；宿主为 **opencode-v2 2.6.6**（overlay
+`overlays/pkgs/opencode-v2` 在 nixpkgs 官方 bun 构建配方上跟踪上游；内嵌模型目录由仓库
+锁定的 `models-dev` 输入构建，避免快照落后于新增模型）。上游 issue #51541（toggle 类模型无推理变体，含全部 MiMo）
+未修，mimo 字节补丁已**放弃**（无需 variant）；MiMo 模型（含 `mimo-v2.6-pro-ultraspeed`）及 MiniMax DeepSeek-Flash 使用该目录条目，不再在 `opencode.nix` 手工补 provider 模型。
+插件固定为 3.0.9（commit 6876d19，上游 HEAD）源码构建；3.0.9 的 task_report/内部唤醒已改为走 `session.synthetic` admission，但上游没有等价的批量合并逻辑，原先的 `internal-initiator-coalescing.patch`（并发内部唤醒合并为一次 turn 的优化）暂未重基、当前未启用。系统已升级到 OpenCode v2；
 V1 桌面客户端（opencode-desktop）仍保留，但它与 V2 共用全局配置且兼容层会拒绝
 `permissions` 段（详见文末"已知问题"）。
+
+## Web 访问
+
+`ChenIdeaCentre` 的 OpenCode 后端固定监听 `127.0.0.1:4098`（本地 OpenCode CLI/TUI 与
+`ocs` 直连回环）；对外 `0.0.0.0:4096` 由 `sslh` 固定监听并按首包分流：
+
+- HTTP → 直接转发到 `127.0.0.1:4098`
+- HTTPS → 转发到 Caddy `127.0.0.1:4097`（`tls internal { on_demand }`，反代到
+  `127.0.0.1:4098`；`default_sni 127.0.0.1` 处理无 SNI 的 IP 访问）
+
+`sslh` 与 Caddy 监听地址固定，不随网卡/IP 变化重载或重启，因此连接不会因地址变化中断。
+访问地址：
+
+- `http://<当前任一 LAN/USB/WireGuard IPv4>:4096/`
+- `https://chenideacentre.local:4096/`（Caddy local CA，根证书位于
+  `/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`，可导入浏览器信任库）
+- `https://<LAN IPv4>:4096/`（IP 无 SNI，使用默认 `127.0.0.1` 证书，需在浏览器接受证书警告）
+- 本机 `http://127.0.0.1:4096/` 或直接 `http://127.0.0.1:4098/`（回环即 secure context）
+
+非回环 HTTP 页面不是浏览器的 secure context；需要 WebGPU、剪贴板等 secure-context
+能力时请用 HTTPS 或本机回环入口。
+
+OpenCode Web/Desktop 没有插件侧栏接口，额度通过 `@slkiser/opencode-quota`
+（overlay `overlays/pkgs/opencode-quota`，6.6.0）的 `/quota`、`/quota_usage`、
+`/quota_status` 斜杠命令在聊天中输出报告，不触发模型回复；TUI 另有侧栏/状态栏。
+AGY ACP 额度走 `OPENCODE_QUOTA_AGY_CLI=1` + `OPENCODE_AGY_PATH` 调用
+`agy usage --json`（未使用 google-agy-auth companion）。`~/.config/opencode/opencode-quota/settings.jsonc`
+由 activation 物化为普通 0600 文件（非只读链接），`/quota_settings` 可临时修改；
+下次 Home Manager 切换会恢复 `home/chen/opencode.nix` 中的声明值。
 
 ## 配置
 
 - `home/chen/opencode.nix`：服务端与 TUI 插件注册、provider、MCP、记忆插件和后台任务环境变量。
 - `home/chen/opencode-slim.nix`：Slim 角色、模型链、fallback 和并行设置。
-- `overlays/pkgs/oh-my-opencode-slim/default.nix`：固定源码、依赖、构建和回归测试（当前无上游补丁）。
+- `overlays/pkgs/oh-my-opencode-slim/default.nix`：固定源码、依赖、构建和回归测试（上游 3.0.9 无补丁）。
 
 主代理为 `orchestrator`，不固定主会话模型，保留用户通过模型选择器选择的模型。
 仅使用 slim 内置 5 角色（**不自定义 agent**）：角色提示词由 slim 自动注入，配置只负责模型。
@@ -22,29 +51,29 @@ V1 桌面客户端（opencode-desktop）仍保留，但它与 V2 共用全局配
 `oracle` 是重推理岗、家族 head 首发；`designer`/`fixer`/`observer` 要的是快与
 视觉（Kimi K3.1 系含图像输入），统一 Kimi K3.1 Pro Highspeed 首发，其中
 `designer` 的家族 head 上到**第 2 首发位**（设计判断受益强模型）；`explorer`
-是检索岗、走检索链首发。`opus55` 里 Opus 占家族套的第 2 首发位（designer =
-K31→Opus→Sol），gpt 模型（Sol）落第 3 位；`fixer`/`observer` 跟随家族套的
-K31→gpt 次序（Opus→K31→Sol）。
+是检索岗、走检索链首发。当前 `astra` 与 `sol` 槽都使用 GPT-6.3 Astra；
+`-fast` 变种把套内 GPT 模型换成 `-fast` 通道，并把统一尾巴的 MiMo 槽换成
+`mimo-v2.6-pro-ultraspeed`。
 
 | preset | `oracle` | `designer` | `fixer`/`observer` | 说明 |
 | --- | --- | --- | --- | --- |
-| `opus55` | Opus 5.5 max → K31 | K31 → Opus 5.5 max → Sol | Opus 5.5 max → K31 → 6.2 Sol | 思考深度经 `output_config.effort` 可调（无需 -thinking 模型） |
-| `astra`（默认） | Astra xhigh → K31 | K31 → Astra xhigh | K31 → 6.2 Sol xhigh | 重推理家族 |
-| `astra-fast` | Astra Ultrafast xhigh → K31 | K31 → Astra Ultrafast xhigh | K31 → 6.2 Sol Ultrafast xhigh | astra 的 -ultrafast 通道变种 |
-| `sol` | Sol xhigh → K31 | K31 → Sol xhigh | K31 → 6.2 Sol xhigh | Sol 家族 |
-| `sol-fast` | Sol Ultrafast xhigh → K31 | K31 → Sol Ultrafast xhigh | K31 → 6.2 Sol Ultrafast xhigh | sol 的 -ultrafast 通道变种 |
+| `opus55` | Opus 5.5 max → K31 | K31 → Opus 5.5 max → GPT-6.3 Astra xhigh | Opus 5.5 max → K31 → GPT-6.3 Astra xhigh | 思考深度经 `output_config.effort` 可调（无需 -thinking 模型） |
+| `astra`（默认） | GPT-6.3 Astra xhigh → K31 | K31 → GPT-6.3 Astra xhigh | K31 → GPT-6.3 Astra xhigh | 重推理家族 |
+| `astra-fast` | GPT-6.3 Astra Fast xhigh → K31 | K31 → GPT-6.3 Astra Fast xhigh | K31 → GPT-6.3 Astra Fast xhigh | `astra` 的 -fast 通道变种 |
+| `sol` | GPT-6.3 Astra xhigh → K31 | K31 → GPT-6.3 Astra xhigh | K31 → GPT-6.3 Astra xhigh | 当前与 `astra` 同一模型 |
+| `sol-fast` | GPT-6.3 Astra Fast xhigh → K31 | K31 → GPT-6.3 Astra Fast xhigh | K31 → GPT-6.3 Astra Fast xhigh | `sol` 的 -fast 通道变种 |
 
-fast 变种把套内**所有 gpt 系模型** ID 加 `-ultrafast` 后缀（家族 head 与 Sol 兜底均走
--ultrafast 通道），模型与思考档位不变、尾巴不变。`designer` 第 2 位是家族 head；
-`fixer`/`observer` 第 2 位固定 GPT-6.2 Sol xhigh（6.2 迁移后执行层与家族 Sol 槽合流；跨家兜底：
-kimi 失败先落 Sol 重推理档；`opus55` 中按家族套 K31→gpt 次序落第 3 位）。随后统一
-MiMo UltraSpeed → DeepSeek → MiniMax-M3.1-Flash（MiMo 中段槽已按删除前排序接回）；
-`oracle` 次位 Kimi K3.1 Pro
-Highspeed 后同尾；`explorer`
-保持检索型尾巴（DeepSeek→Luna-fast→MiMo UltraSpeed→MiniMax-M3.1-Flash）。
-`orchestrator` 主模型始终由 `/model` 手选，其 fallback 链为 claude → astra →
-sol → k31 → 通用兜底（不随 preset 切换）。
-
+普通套在表列模型之后统一接 `mimo-v2.6-pro` →
+`minimax-cn-coding-plan/DeepSeek-Flash` max → `deepseek/deepseek-flash` max →
+`minimax-cn-coding-plan/MiniMax-M4` max；`-fast` 套把 DeepSeek 两槽反序
+（`deepseek/deepseek-flash` 先于 MiniMax `DeepSeek-Flash`），并把 MiMo 槽换成
+`mimo-v2.6-pro-ultraspeed`。普通 `explorer` 检索链为
+`minimax-cn-coding-plan/DeepSeek-Flash` → `deepseek/deepseek-flash` →
+`gpt-6-luna-fast` → MiMo 槽 → `MiniMax-M4`（fast 套同样把前两槽反序）；
+`opus55` 的 `explorer` 在最前增加 Claude Opus 5.5。
+`orchestrator` 主模型始终由 `/model` 手选，其 fallback 链为
+`claude → gpt-6.3-astra → k31` 后接上述统一尾巴（`astraHead` 与 `solHead`
+当前相同，链中只保留一次）。
 切换：`/preset opus55|astra|astra-fast|sol|sol-fast`（当前会话即时生效，只影响
 子代理推理设置）或 `OH_MY_OPENCODE_SLIM_PRESET=<name>`；改配置的 `preset` 值
 影响之后的新会话。
@@ -56,15 +85,17 @@ sol → k31 → 通用兜底（不随 preset 切换）。
 | 常规实现、设计、视觉分析 | `fixer`、`designer`、`observer` |
 | 架构咨询 | `oracle` |
 
-后台并发不设上限（`defaultConcurrency` 默认 0），无 wall-clock 硬时限（`wallClockTimeoutMs` 默认 0）。
+后台子代理由 OpenCode v2 原生生命周期管理，slim 配置只声明
+`backgroundJobs.mode = "native"`；`defaultConcurrency`、`wallClockTimeoutMs`、
+`maxSessionsPerAgent` 等属于 v1 managed-only 字段，在 v2/slim 3.x 下不再声明
+（否则会拒绝加载整个插件）。
 任务停止或取消后保留子会话，使用 `task_status` 查看、`task_result` 取结果、
 `task_revive(task_id, prompt)` 续跑——在主会话发起，续跑发生在同一子会话内。
-`maxSessionsPerAgent = 10`（schema 上限）控制保留池，不是并发上限。
 注意：slim 的提示词不会主动建 todo，todo 驱动的自动唤醒（`orchestratorWake`）在
 纯 omos 用法下不会触发；长程任务建议开工时显式要求建 todo 清单，或直接派后台
 子任务走 children 唤醒 + `task_revive`。
 
-fallback 允许一次宿主重试后切换模型，后续切换间隔 500ms。
+fallback 配置为 `maxRetries = 5`、`retryDelayMs = 10000`（10s）。
 V1 内部完成通知和自动继续优先沿用已切换的模型；新的用户轮次可重新选择。
 PR #1415 为 v2 启用宿主 retry hook 切档，v2 的 abort 加 prompt 重放路径仍关闭。
 Slim 的错误分类和重试策略与旧 OMO 不完全相同，旧配置中的 HTTP 状态列表和冷却参数没有同名直译。
@@ -113,7 +144,7 @@ auth.json 入库）。Home Manager 现在通过 `home/chen/opencode-sync-credent
    同步不重启已有服务、不加载项目插件；完成后应按上文重启服务及独立 TUI，避免其他进程的
    模型缓存仍使用旧连接。只管理默认本地数据库（尊重 `XDG_DATA_HOME`，拒绝 `OPENCODE_DB`
    覆盖）；不更新远端服务、V1 auth.json，也不删除迁移/手工/OAuth 账户，旧非托管密钥需自行清理。
-   该 API 契约已在 2.2.5 上重跑（2026-11-01），升级宿主时须重跑隔离回归：
+   该 API 契约已在 2.6.6 上重跑（2026-12-22），升级宿主时须重跑隔离回归：
 
    ```sh
    OPENCODE_TEST_BINARY="$(nix build .#nixosConfigurations.ChenIdeaCentre.pkgs.opencode-v2 --no-link --print-out-paths)/bin/opencode" \

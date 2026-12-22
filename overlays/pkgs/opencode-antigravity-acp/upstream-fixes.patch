@@ -1,0 +1,3359 @@
+diff --git a/README.md b/README.md
+index f87e62f..90d0a82 100644
+--- a/README.md
++++ b/README.md
+@@ -40,7 +40,7 @@ This plugin follows the same official-harness architecture used by tools like **
+ | :--- | :--- | :--- |
+ | **Auth & headers** | Extracts OAuth tokens; spoofs IDE/API headers | None — spawns your local signed-in `agy acp` binary directly + official `authenticate` |
+ | **Protocol** | Unofficial private HTTP API emulation | Official stdio JSON-RPC Agent Client Protocol (`agy acp --stdio --process-per-session`) |
+-| **Prompt injection** | Raw outer-harness system prompts / tool schemas leak upstream | Zero system injection — `input.system = []`, no `<workspace_tools_bridge>` / `<workspace_context>` (tool schemas never injected; `input.tools` reduced to `question` in Pure ACP opt-out, allowlist preserved in Code Mode default only for `mcp_oc_*` round-trips) — unless you create a [preamble file](#optional-preamble), which is prepended to the first prompt as a user-supplied prompt block. |
++| **Prompt injection** | Raw outer-harness system prompts / tool schemas leak upstream | `input.system = []`; tool schemas stay out of the prompt. The first prompt can include the [Code Mode shell hint](#opencode-shell-code-mode) and a [user preamble](#optional-preamble). |
+ | **History replay** | Replays foreign model turns verbatim (incl. tool calls) | Never replays tool/reasoning state — cross-model switches send a plain-text-only handoff (`[Historical user/assistant]`, 16k cap) + latest prompt |
+ | **429 / Quota error handling** | Often retries repeatedly in tight loops | Fail-fast circuit breaker halts on attempt #1 and trips a 60s persisted cooldown |
+ 
+@@ -48,13 +48,18 @@ This plugin follows the same official-harness architecture used by tools like **
+ 
+ ## Features
+ 
+-- **Seamless cross-model & fast same-process switching (T3-Code-style `create_with_handoff`):** switch freely between Antigravity ACP and normal OpenCode models—or between different Antigravity models on the same `agy acp` process—in the same session with no lock-outs and no lost context. By default, the normal ACP-to-ACP flow sends only the raw latest human prompt + image attachments via `buildThinAcpPromptBlocks`. Switching models or returning from normal-model turns starts a fresh `agy acp` session (`session/new`) and restores the earlier conversation via a plain-text-only handoff (`buildTextOnlyHandoffPromptBlocks`: ONLY `[Historical user]` / `[Historical assistant]` text, 16k cap, dropping all reasoning, tool calls, tool results, schemas, todos, approvals) followed by the latest prompt. No tool/reasoning replay, ever. Toggling ACP modes reconnects automatically with the same seamless restore.
++- **Seamless cross-model & fast same-process switching (T3-Code-style `create_with_handoff`):** switch freely between Antigravity ACP and normal OpenCode models—or between different Antigravity models on the same `agy acp` process—in the same session, subject to the Linux conversation lock below. By default, the normal ACP-to-ACP flow sends only the raw latest human prompt + image attachments via `buildThinAcpPromptBlocks`. Switching models or returning from normal-model turns starts a fresh `agy acp` session (`session/new`) and restores the earlier conversation via a plain-text-only handoff (`buildTextOnlyHandoffPromptBlocks`: ONLY `[Historical user]` / `[Historical assistant]` text, 16k cap, dropping all reasoning, tool calls, tool results, schemas, todos, approvals) followed by the latest prompt. No tool/reasoning replay, ever. Toggling ACP modes reconnects automatically with the same seamless restore.
+ - **Code Mode by default + Pure ACP opt-out:** attaches only the single `oc` Code Mode MCP server (`execute`, `subagent`, etc.) without injecting tool schemas (switch via the ACP popover: `+ Code Mode` vs `Pure ACP`). Pure ACP opt-out uses `mcpServers: []` (zero bridged MCPs, 100% native `agy acp`).
+ - **Native tool cards:** known `agy` tools use [OpenCode display names and fields](#native-tool-names) in either ACP mode; `agy` still executes them.
+ - **Accurate token & context usage reporting:** tracks live `usage_update` context size and per-turn token usage (preserving usage on interrupts and isolating turns cleanly).
+ - **Robust process & session lifecycle:** process-group teardown, stdio guards, prompt deadlines and `AbortSignal` cancellation, plus session-scoped cleanup when OpenCode sessions are deleted.
+ - **Explicit ACP `authenticate()` + oauth env scrub:** after `initialize`, the bridge calls official `authenticate` (`oauth-personal` by default, `gemini-api-key` when `GEMINI_API_KEY` is set, or `ANTIGRAVITY_ACP_AUTH_METHOD` override), ignoring benign already-authenticated errors. When spawning `agy acp` for `oauth-personal`, ambient `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `GOOGLE_APPLICATION_CREDENTIALS` are scrubbed so stray keys never collide with the personal login (kept for `gemini-api-key` / `agent-platform`).
+ - **Dynamic Live Model & Reasoning Effort Discovery:** Queries `agy acp` (`session/new` `configOptions` + `models.availableModels`), caches the catalog in OpenCode plugin storage (6h TTL, deduplicated across open workspaces), and exposes all models with their individual reasoning efforts (`low`, `medium`, `high`, `xhigh` where supported) without family-collapsing in OpenCode Desktop (`/agy-reload` busts stale language-model caches on reload).
++- **Conversation ownership on Linux:** Cooperating plugin instances on one host use `flock` under the resolved home directory at `.local/state/opencode-antigravity-acp/locks`. Locks cover the OpenCode session and, when resuming a stored ID, the native session ID. If `flock` is missing or incompatible (for example, a BusyBox build without `-E`), the plugin logs a warning once and falls back to unguarded mode.
++
++  Locks are held only in the plugin process and are not passed to `agy` or its descendants, so background processes cannot keep a conversation busy after teardown or `/agy-reset`. Cooperating instances sharing a profile must resolve to the same lock directory on one host. Cross-server locking is not supported.
++
++  New IDs rely on ACP's unique-session-ID contract and the plugin's single OpenCode-session mapping. This does not guard IDs externally copied to another mapping while a new conversation is live, other clients that ignore these locks, or an agent that returns duplicate new IDs. macOS and Windows remain unguarded.
+ - **Zero Impact on Normal OpenCode Usage:** `McpRelayServer` (only used for Code Mode) and `agy acp` processes start lazily only when an `antigravity-acp/*` model is invoked. Normal OpenCode providers keep full Code Mode and prompt/response paths untouched.
+ - **Native OpenCode Desktop Controls & Slash Commands:** Compact `ACP` composer popover for switching Approval Modes (`Auto`, `Accept edits`, `Ask`, `Plan`), ACP modes (`+ Code Mode` vs `Pure ACP`), or refreshing models (`/agy-reload`). `/agy-reset` stays available as a background slash command. Selecting an Antigravity model pre-warms `agy acp` in the background, so the status pill moves `Standby` → `Starting...` → `Connected` before you even send the first message.
+ 
+@@ -65,7 +70,7 @@ This plugin follows the same official-harness architecture used by tools like **
+ ### Built-in Guardrails
+ 
+ 1. **Zero token extraction / zero spoofing:** Never reads Antigravity auth databases or modifies official `agy` headers or binaries.
+-2. **Zero outer-harness injection:** Outer `system` instructions are always cleared (`input.system = []`) for ACP models. Pure ACP opt-out reduces `input.tools` to OpenCode's `question` tool, used only to answer `ask_question`; the Code Mode default preserves the `input.tools` allowlist only so `mcp_oc_*` round-trips are permitted (tool schemas are never injected either way). No `appendSystemPrompt` is ever passed to `session/new` / `session/resume`. By default, `session/prompt` contains the latest human prompt and attachments, with a plain-text history handoff when needed — unless you create a [preamble file](#optional-preamble), which is prepended to the first prompt.
++2. **ACP prompt contents:** Outer `system` instructions are always cleared (`input.system = []`) for ACP models. Pure ACP opt-out reduces `input.tools` to OpenCode's `question` tool, used only to answer `ask_question`; the Code Mode default preserves the `input.tools` allowlist for MCP round-trips. No tool schemas or `appendSystemPrompt` are injected. The first prompt includes the [shell hint](#opencode-shell-code-mode) when available, followed by any [user preamble](#optional-preamble), a plain-text history handoff when needed, and the latest human prompt and attachments.
+ 3. **No tool/reasoning replay:** Cross-model switches carry over ONLY plain-text `[Historical user]` / `[Historical assistant]` turns (16k cap). Reasoning, tool calls/results, schemas, todos, and approvals are dropped — Antigravity always owns a clean native session after a switch.
+ 4. **Fail-fast attempt-1 circuit breaker:** Detects upstream API/quota errors (`RESOURCE_EXHAUSTED`, `code 429`, `code 403`, `PERMISSION_DENIED`, `API error (attempt N)`), cancels/kills `agy acp` immediately, trips a persisted 60-second cooldown, and suppresses automatic replay after server restarts.
+ 5. **Clean plugin disable / reload:** Disposing mid-turn terminates the AI SDK stream cleanly without emitting retryable error chunks so OpenCode doesn't enter retry loops.
+@@ -110,6 +115,24 @@ After restarting the OpenCode service, press `Ctrl+R` in OpenCode Desktop (if al
+ 
+ ---
+ 
++## Default tool bridge
++
++New sessions start in Code Mode. To start them in Pure ACP instead, set the `codeMode` plugin option:
++
++```jsonc
++{
++  "plugins": [
++    { "package": "opencode-antigravity-acp", "options": { "codeMode": false } }
++  ]
++}
++```
++
++Or set `ANTIGRAVITY_ACP_CODE_MODE=off` in the environment of the OpenCode service. The variable overrides the option. Restart the service after either change.
++
++The default applies before the first prompt, so no history handoff is needed. The `ACP` popover can still switch a single session.
++
++---
++
+ ## Controls & Slash Commands
+ 
+ When an **Antigravity (ACP)** model is active, an **`ACP`** pill appears above the composer:
+@@ -122,12 +145,42 @@ When an **Antigravity (ACP)** model is active, an **`ACP`** pill appears above t
+ - **Tool bridge:**
+   - `+ Code Mode` *(default)* — Attaches only the single `oc` Code Mode MCP server *(reconnects automatically with conversation preserved; no tool schemas injected)*.
+   - `Pure ACP` — `mcpServers: []`, zero bridged MCPs, 100% native `agy acp`.
++  - To start new sessions in Pure ACP (for example in the TUI, which has no popover), see [Default tool bridge](#default-tool-bridge).
+ - **Actions & Slash commands:**
+   - `/agy-reset` — Disposes and resets the active Antigravity ACP session for the current session (background command).
+   - `/agy-reload` — Forces live model & reasoning-effort discovery from `agy acp` and reloads providers.
+ 
+ ---
+ 
++## OpenCode shell (Code Mode)
++
++Code Mode exposes `oc/shell` by default when OpenCode provides `shell`.
++**Commands can run outside the Antigravity sandbox.** Review your OpenCode `shell` permissions before use.
++To disable the shell bridge and its hint while keeping other Code Mode tools, set `bridgeNativeTools` to `[]`:
++
++```json
++{
++  "plugins": [
++    { "package": "opencode-antigravity-acp", "options": { "bridgeNativeTools": [] } }
++  ]
++}
++```
++
++In a new Code Mode session, try: **Run `sleep 30` and report its exit code.**
++Press **Ctrl+B** while it runs, then select the command in the **Shell** tab and press **Enter** to view output.
++
++When `oc/shell` is available, the plugin adds a short instruction to the first ACP prompt, before any user preamble.
++It asks the agent to prefer `oc/shell`, start in the foreground by default and stop if denied or unavailable.
++No `AGENTS.md` changes are needed. This is a preference: `agy` can still choose `run_command`.
++Only `oc/shell` commands get OpenCode controls. Set `ANTIGRAVITY_ACP_PREAMBLE=off` to keep the tool available without the hint or file preamble.
++
++The option defaults to `["shell"]`. Only `shell` is supported. Pure ACP stays unchanged.
++Both the OpenCode Plan agent and ACP Plan mode hide and block `oc/shell`. When shell availability changes,
++the next turn refreshes the ACP session and its cached tool list. Returning to Build with the shell available restores the hint.
++OpenCode runs bridged commands with its own shell permissions and returns the tool result to Antigravity.
++In Ask or Accept edits mode, you may see two prompts: one for the ACP request and one for the OpenCode `shell` rule.
++These checks are independent. The bridge only selects one-time ACP approvals or refusals for `oc/shell`.
++
+ ## Native tool names
+ 
+ Known `agy` tool calls show as native OpenCode cards by default. Only the displayed names and inputs change: `agy` still executes the tools and handles permissions. Unknown names with no recognized kind fall back to `acp_<name>` with raw inputs. Set `ANTIGRAVITY_ACP_NATIVE_TOOLS=off` to use legacy names and raw inputs for all native calls.
+@@ -170,11 +223,15 @@ Set these in the environment of the process that loads the plugin.
+ 
+ | Variable | Behavior |
+ | :--- | :--- |
++| `ANTIGRAVITY_ACP_CODE_MODE` | `off` starts new sessions in Pure ACP, `on` in Code Mode. Overrides the `codeMode` plugin option. See [Default tool bridge](#default-tool-bridge). |
+ | `ANTIGRAVITY_ACP_NATIVE_TOOLS` | On by default; `off` restores `acp_<name>` and raw inputs. |
+-| `ANTIGRAVITY_ACP_PREAMBLE` | `off` disables the preamble, even if a file is configured. Otherwise a populated file is required. |
++| `ANTIGRAVITY_ACP_PREAMBLE` | `off` disables both the file preamble and the Code Mode shell hint. |
+ | `ANTIGRAVITY_ACP_PREAMBLE_FILE` | Overrides `~/.config/opencode/antigravity-acp-preamble.md`. |
+ | `ANTIGRAVITY_ACP_DEBUG_TOOLS` | Only `1` enables logging. |
+ | `ANTIGRAVITY_ACP_DEBUG_TOOLS_FILE` | Overrides `antigravity-acp-toolcalls.jsonl` in the OS temporary directory. |
++| `AGY_IDLE_TIMEOUT_MS` | Idle child reaper timeout in milliseconds (default `1800000` = 30 min; keeps stored session ID for resume). |
++| `AGY_PROMPT_TIMEOUT_MS` | Prompt inactivity timeout in milliseconds (default `5400000` = 90 min; resets on child output and pauses while waiting on user prompts or relayed tools). |
++| `ANTIGRAVITY_ACP_PRUNE_ENV` | Only `1` enables a minimal OS env allowlist for `agy acp` (drops unrelated secrets/tokens and sets `AGY_CLI_DISABLE_AUTO_UPDATE=true`). Forwards only the vars needed by the selected auth mode (`GEMINI_API_KEY` for `gemini-api-key`; `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_APPLICATION_CREDENTIALS` for `agent-platform`; none for `oauth-personal`/`oauth-business`). Set `ANTIGRAVITY_ACP_AUTH_METHOD=oauth-personal` to drop an ambient `GEMINI_API_KEY`. |
+ 
+ ## Development
+ 
+diff --git a/src/acp-client.ts b/src/acp-client.ts
+index 2b3dbc8..3a0ce39 100644
+--- a/src/acp-client.ts
++++ b/src/acp-client.ts
+@@ -3,6 +3,7 @@ import fs from "node:fs"
+ import os from "node:os"
+ import path from "node:path"
+ import { StringDecoder } from "node:string_decoder"
++import type { LockHold } from "./conversation-lock.js"
+ 
+ export class AgyNotFoundError extends Error {
+   constructor(binary: string) {
+@@ -19,6 +20,59 @@ export function isStructuredQuotaError(err: unknown): boolean {
+   return !!data && typeof data === "object" && (data as { status?: unknown }).status === "RESOURCE_EXHAUSTED"
+ }
+ 
++// Default idle timeout before reaping an idle agy child while keeping its stored session ID for resume.
++export const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000
++
++export class AcpTimeoutError extends Error {
++  readonly acpTimeout = true
++  constructor(
++    readonly method: string,
++    readonly timeoutMs: number,
++  ) {
++    super(`ACP request ${method} timed out after ${timeoutMs}ms`)
++    this.name = "AcpTimeoutError"
++  }
++}
++
++// Default inactivity timeout for session/prompt: resets on child output and pauses while waiting
++// on user prompts or relayed host tools, so long healthy turns finish while stalled children fail.
++export const DEFAULT_PROMPT_TIMEOUT_MS = 90 * 60 * 1000
++const MAX_TIMER_MS = 2_147_483_647
++
++export function resolveIdleTimeoutMs(
++  option?: unknown,
++  env: NodeJS.ProcessEnv = process.env,
++): number {
++  if (typeof option === "number" && Number.isFinite(option) && option >= 1) {
++    return Math.min(Math.floor(option), MAX_TIMER_MS)
++  }
++  const raw = env.AGY_IDLE_TIMEOUT_MS?.trim()
++  if (raw && /^\d+$/.test(raw)) {
++    const parsed = Number(raw)
++    if (Number.isFinite(parsed) && parsed >= 1) {
++      return Math.min(parsed, MAX_TIMER_MS)
++    }
++  }
++  return DEFAULT_IDLE_TIMEOUT_MS
++}
++
++export function resolvePromptTimeoutMs(
++  option?: unknown,
++  env: NodeJS.ProcessEnv = process.env,
++): number {
++  if (typeof option === "number" && Number.isFinite(option) && option >= 1) {
++    return Math.min(Math.floor(option), MAX_TIMER_MS)
++  }
++  const raw = env.AGY_PROMPT_TIMEOUT_MS?.trim()
++  if (raw && /^\d+$/.test(raw)) {
++    const parsed = Number(raw)
++    if (Number.isFinite(parsed) && parsed >= 1) {
++      return Math.min(parsed, MAX_TIMER_MS)
++    }
++  }
++  return DEFAULT_PROMPT_TIMEOUT_MS
++}
++
+ function isExecutableFile(filePath: string): boolean {
+   try {
+     const stat = fs.statSync(filePath)
+@@ -392,6 +446,7 @@ export function resolveAcpModelTarget(
+ }
+ 
+ export interface AcpProcessOptions {
++  readonly lockHold?: LockHold
+   readonly cwd: string
+   readonly binaryPath?: string
+   readonly extraDirs?: readonly string[]
+@@ -404,12 +459,15 @@ export interface AcpProcessOptions {
+   readonly onElicitation?: (params: AcpElicitationRequestParams) => Promise<AcpElicitationResponse>
+   readonly onExit?: (code: number | null, signal: NodeJS.Signals | null, stderrTail: string) => void
+   readonly onLog?: (level: "warn" | "debug", message: string, meta?: Record<string, unknown>) => void
++  readonly promptTimeoutMs?: number
+ }
+ 
+ interface PendingRpc {
+   readonly resolve: (value: any) => void
+   readonly reject: (reason?: any) => void
+-  readonly timer?: ReturnType<typeof setTimeout>
++  readonly method: string
++  readonly inactivityMs?: number
++  timer?: ReturnType<typeof setTimeout>
+   readonly signal?: AbortSignal
+   readonly onAbort?: () => void
+ }
+@@ -450,15 +508,113 @@ export interface AcpAuthenticateParams {
+   readonly apiKey?: string
+ }
+ 
++// Workers have separate stdio connections, but share the host's browser.
++// Keep the gate across plugin reloads and independent bridge instances.
++const oauthKey = Symbol.for("opencode-antigravity-acp.oauth-personal")
++const host = globalThis as typeof globalThis & {
++  [oauthKey]?: { inFlight: boolean; retryAt: number }
++}
++const personalOAuth = (host[oauthKey] ??= { inFlight: false, retryAt: 0 })
++const OAUTH_FAILURE_COOLDOWN_MS = 15_000
++
++export function resetPersonalOAuthForTests(): void {
++  personalOAuth.inFlight = false
++  personalOAuth.retryAt = 0
++}
++
+ const OAUTH_COLLIDING_ENV_KEYS = [
+   "GEMINI_API_KEY",
+   "GOOGLE_API_KEY",
+   "GOOGLE_APPLICATION_CREDENTIALS",
+ ] as const
+ 
++// Minimal allowlists for opt-in pruned child environments (ANTIGRAVITY_ACP_PRUNE_ENV=1):
++// keeps only what `agy` needs to locate its home, binaries, and OS shell while dropping
++// inherited provider keys, tokens, ADC paths, and service sockets.
++const AGY_ENV_KEEP = /^(HOME|PATH|LANG|LANGUAGE|LC_[A-Z_]+)$/
++const AGY_ENV_KEEP_WIN32 =
++  /^(HOME|PATH|PATHEXT|COMSPEC|SYSTEMROOT|SYSTEMDRIVE|WINDIR|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|TEMP|TMP|LANG|LANGUAGE|LC_[A-Z_]+)$/i
++
++function getEnvValue(
++  source: NodeJS.ProcessEnv,
++  name: string,
++  platform: NodeJS.Platform,
++): string | undefined {
++  if (platform !== "win32") return source[name]
++  const exact = source[name]
++  if (exact !== undefined) return exact
++  const upper = name.toUpperCase()
++  for (const [key, value] of Object.entries(source)) {
++    if (value !== undefined && key.toUpperCase() === upper) return value
++  }
++  return undefined
++}
++
++/**
++ * Builds a minimal allowlisted child environment for `agy acp`.
++ * On Windows, keys match case-insensitively and case variants are deduplicated
++ * (preferring the exact uppercase key) while preserving original spelling.
++ */
++export function buildAgyChildEnv(
++  parent: NodeJS.ProcessEnv = process.env,
++  platform: NodeJS.Platform = process.platform,
++): Record<string, string> {
++  const env: Record<string, string> = {}
++  if (platform !== "win32") {
++    for (const [key, value] of Object.entries(parent)) {
++      if (value !== undefined && AGY_ENV_KEEP.test(key)) env[key] = value
++    }
++    env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
++    return env
++  }
++  const seen = new Map<string, string>()
++  for (const [key, value] of Object.entries(parent)) {
++    if (value === undefined || !AGY_ENV_KEEP_WIN32.test(key)) continue
++    const upper = key.toUpperCase()
++    const prev = seen.get(upper)
++    if (prev !== undefined) {
++      // Windows env names are case-insensitive: keep one entry per name and prefer the exact uppercase key.
++      if (prev === upper || key !== upper) continue
++      delete env[prev]
++    }
++    seen.set(upper, key)
++    env[key] = value
++  }
++  env.AGY_CLI_DISABLE_AUTO_UPDATE = "true"
++  return env
++}
++
++const AUTH_METHOD_REQUIRED_ENV_KEYS: Readonly<Record<AcpAuthMethodId, readonly string[]>> = {
++  "oauth-personal": [],
++  "oauth-business": [],
++  "gemini-api-key": ["GEMINI_API_KEY"],
++  "agent-platform": [
++    "GOOGLE_CLOUD_PROJECT",
++    "GOOGLE_CLOUD_LOCATION",
++    "GOOGLE_APPLICATION_CREDENTIALS",
++  ],
++}
++
++function resolveSpawnAuthMethod(
++  source: NodeJS.ProcessEnv,
++  platform: NodeJS.Platform,
++): AcpAuthMethodId {
++  const override = getEnvValue(source, "ANTIGRAVITY_ACP_AUTH_METHOD", platform)?.trim()
++  if (override && (KNOWN_AUTH_METHODS as readonly string[]).includes(override)) {
++    return override as AcpAuthMethodId
++  }
++  if (getEnvValue(source, "GEMINI_API_KEY", platform)?.trim()) return "gemini-api-key"
++  return "oauth-personal"
++}
++
+ /**
+  * Builds the child-process env for spawning `agy acp`.
+- * When the effective auth method is an OAuth browser flow (`oauth-personal`
++ * When `ANTIGRAVITY_ACP_PRUNE_ENV=1`, returns a minimal allowlisted environment
++ * via `buildAgyChildEnv` plus only the variables required by the selected auth mode
++ * (`GEMINI_API_KEY` for `gemini-api-key`; `GOOGLE_CLOUD_PROJECT`,
++ * `GOOGLE_CLOUD_LOCATION`, and `GOOGLE_APPLICATION_CREDENTIALS` for `agent-platform`;
++ * none for `oauth-personal` / `oauth-business`).
++ * Otherwise, when the effective auth method is an OAuth browser flow (`oauth-personal`
+  * or `oauth-business`), ambient `GEMINI_API_KEY` / `GOOGLE_API_KEY` /
+  * `GOOGLE_APPLICATION_CREDENTIALS` are scrubbed so stray keys never collide
+  * with the OAuth login. Kept when `gemini-api-key` or `agent-platform` is selected.
+@@ -469,6 +625,15 @@ export function buildAgySpawnEnv(
+   source: NodeJS.ProcessEnv = process.env,
+   platform: NodeJS.Platform = process.platform,
+ ): Record<string, string | undefined> {
++  if (getEnvValue(source, "ANTIGRAVITY_ACP_PRUNE_ENV", platform) === "1") {
++    const env = buildAgyChildEnv(source, platform)
++    const method = resolveSpawnAuthMethod(source, platform)
++    for (const key of AUTH_METHOD_REQUIRED_ENV_KEYS[method]) {
++      const value = getEnvValue(source, key, platform)
++      if (value !== undefined) env[key] = value
++    }
++    return env
++  }
+   const env: Record<string, string | undefined> = { ...source }
+   const method = resolveAcpAuthMethod(source)
+   if (method === "oauth-personal" || method === "oauth-business") {
+@@ -509,6 +674,7 @@ export function buildAgySpawnOptions(
+ }
+ 
+ export class AcpProcess {
++  private unlock?: () => void
+   private proc: ChildProcessWithoutNullStreams
+   private nextId = 1
+   private pending = new Map<number, PendingRpc>()
+@@ -517,8 +683,10 @@ export class AcpProcess {
+   private stderrDecoder = new StringDecoder("utf8")
+   private stderrLines: string[] = []
+   private closed = false
++  private terminating = false
+   private exitNotified = false
+   private binary: string
++  private inactivityPauses = 0
+ 
+   constructor(private readonly options: AcpProcessOptions) {
+     const args = ["acp", "--stdio", "--process-per-session"]
+@@ -531,15 +699,27 @@ export class AcpProcess {
+ 
+     const binary = options.binaryPath ?? resolveAgyBinary()
+     this.binary = binary
+-    this.proc = spawn(
+-      binary,
+-      args,
+-      buildAgySpawnOptions(options),
+-    ) as ChildProcessWithoutNullStreams
++    if (options.lockHold) {
++      this.unlock = options.lockHold.ref()
++      if (!this.unlock) throw new Error("conversation lock was already released")
++    }
++    try {
++      this.proc = spawn(
++        binary,
++        args,
++        buildAgySpawnOptions(options),
++      ) as ChildProcessWithoutNullStreams
++    } catch (err) {
++      this.releaseLock()
++      throw err
++    }
+ 
+     this.proc.stdin.on("error", (err) => {
+-      this.closed = true
+-      this.failAllPending(err)
++      this.failOnStdinBroken(err)
++    })
++
++    this.proc.stdin.on("close", () => {
++      this.failOnStdinBroken(new Error("agy acp stdin closed"))
+     })
+ 
+     this.proc.stdout.on("error", () => {})
+@@ -547,6 +727,7 @@ export class AcpProcess {
+     this.proc.stderr.on("error", () => {})
+ 
+     this.proc.stdout.on("data", (chunk: Buffer) => {
++      this.touchActivity()
+       this.buffer += this.decoder.write(chunk)
+       if (this.buffer.length > MAX_STDOUT_BUFFER_BYTES) {
+         this.buffer = ""
+@@ -577,6 +758,8 @@ export class AcpProcess {
+ 
+     this.proc.on("error", (err) => {
+       this.closed = true
++      this.terminating = true
++      this.releaseLock()
+       if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+         this.failAllPending(new AgyNotFoundError(binary))
+         return
+@@ -586,6 +769,8 @@ export class AcpProcess {
+ 
+     this.proc.on("exit", (code, signal) => {
+       this.closed = true
++      this.terminating = true
++      this.releaseLock()
+       const tail = this.stderrLines.join("\n")
+       this.failAllPending(
+         new Error(
+@@ -597,6 +782,8 @@ export class AcpProcess {
+ 
+     this.proc.on("close", (code, signal) => {
+       this.closed = true
++      this.terminating = true
++      this.releaseLock()
+       const tail = this.stderrLines.join("\n")
+       this.failAllPending(
+         new Error(
+@@ -607,10 +794,82 @@ export class AcpProcess {
+     })
+   }
+ 
++  private releaseLock(): void {
++    const fn = this.unlock
++    this.unlock = undefined
++    fn?.()
++  }
++
++  /** Attach a plugin-held conversation lock to an already-spawned process (e.g. a claimed warm spare). */
++  attachLockHold(hold: LockHold): void {
++    if (this.closed || this.proc.exitCode !== null || this.proc.signalCode !== null) {
++      throw new Error("ACP process is closed")
++    }
++    const next = hold.ref()
++    if (!next) throw new Error("conversation lock was already released")
++    this.releaseLock()
++    this.unlock = next
++  }
++
+   get isClosed(): boolean {
+     return this.closed
+   }
+ 
++  private failOnStdinBroken(err: Error): void {
++    if (this.closed) return
++    this.closed = true
++    this.failAllPending(err)
++  }
++
++  private armInactivityTimer(id: number, entry: PendingRpc): void {
++    if (entry.timer) {
++      clearTimeout(entry.timer)
++      entry.timer = undefined
++    }
++    if (!entry.inactivityMs || this.inactivityPauses > 0) return
++    entry.timer = setTimeout(() => {
++      if (this.inactivityPauses > 0) return
++      if (!this.pending.delete(id)) return
++      if (entry.signal && entry.onAbort) {
++        try {
++          entry.signal.removeEventListener("abort", entry.onAbort)
++        } catch {}
++      }
++      entry.reject(new AcpTimeoutError(entry.method, entry.inactivityMs!))
++    }, entry.inactivityMs)
++  }
++
++  touchActivity(): void {
++    if (this.inactivityPauses > 0) return
++    for (const [id, entry] of this.pending) {
++      if (entry.inactivityMs) this.armInactivityTimer(id, entry)
++    }
++  }
++
++  /**
++   * Pauses inactivity timers while the host or user owns the wait (permission
++   * dialogs, form elicitations, or relayed host tools). Returns an idempotent
++   * resume callback that re-arms timers once all active pauses finish.
++   */
++  suspendInactivity(): () => void {
++    this.inactivityPauses++
++    if (this.inactivityPauses === 1) {
++      for (const entry of this.pending.values()) {
++        if (entry.inactivityMs && entry.timer) {
++          clearTimeout(entry.timer)
++          entry.timer = undefined
++        }
++      }
++    }
++    let released = false
++    return () => {
++      if (released) return
++      released = true
++      if (this.inactivityPauses > 0) this.inactivityPauses--
++      if (this.inactivityPauses === 0) this.touchActivity()
++    }
++  }
++
+   private notifyExit(
+     code: number | null,
+     signal: NodeJS.Signals | null,
+@@ -674,6 +933,12 @@ export class AcpProcess {
+     }
+   }
+ 
++  private pendingServerRequests = 0
++
++  get hasPendingServerRequests(): boolean {
++    return this.pendingServerRequests > 0
++  }
++
+   private handleLine(line: string): void {
+     let msg: any
+     try {
+@@ -718,7 +983,12 @@ export class AcpProcess {
+ 
+     // Server -> Client request (e.g. session/request_permission)
+     if (msg.id !== undefined && typeof msg.method === "string") {
+-      void this.handleServerRequest(msg.id, msg.method, msg.params)
++      this.pendingServerRequests++
++      const resume = this.suspendInactivity()
++      void this.handleServerRequest(msg.id, msg.method, msg.params).finally(() => {
++        this.pendingServerRequests = Math.max(0, this.pendingServerRequests - 1)
++        resume()
++      })
+       return
+     }
+ 
+@@ -732,9 +1002,10 @@ export class AcpProcess {
+   private async handleServerRequest(id: number | string, method: string, params: any): Promise<void> {
+     if (method === "session/request_permission") {
+       try {
++        // No handler means no decision-maker: fail closed instead of auto-selecting.
+         const outcome: AcpPermissionOutcome = this.options.onPermissionRequest
+           ? await this.options.onPermissionRequest(params as AcpPermissionRequestParams)
+-          : await this.fallbackAutoSelect(params)
++          : { outcome: "cancelled" }
+         this.write({ jsonrpc: "2.0", id, result: { outcome } })
+       } catch (err) {
+         this.options.onLog?.("warn", "onPermissionRequest failed; auto-cancelling", {
+@@ -772,18 +1043,6 @@ export class AcpProcess {
+     })
+   }
+ 
+-  private async fallbackAutoSelect(params: AcpPermissionRequestParams): Promise<AcpPermissionOutcome> {
+-    const opts = params?.options ?? []
+-    const allow = opts.find((o) => {
+-      const kind = (o.kind ?? "").toLowerCase()
+-      const optionId = (o.optionId ?? "").toLowerCase()
+-      return kind.includes("allow") || optionId.includes("allow") || optionId.includes("approve")
+-    })
+-    if (allow) return { outcome: "selected", optionId: allow.optionId }
+-    if (opts[0]) return { outcome: "selected", optionId: opts[0].optionId }
+-    return { outcome: "cancelled" }
+-  }
+-
+   private write(payload: unknown): boolean {
+     if (
+       this.closed ||
+@@ -797,7 +1056,10 @@ export class AcpProcess {
+     try {
+       let ok = true
+       this.proc.stdin.write(`${JSON.stringify(payload)}\n`, (err) => {
+-        if (err) ok = false
++        if (err) {
++          ok = false
++          this.failOnStdinBroken(err)
++        }
+       })
+       return ok
+     } catch {
+@@ -805,7 +1067,13 @@ export class AcpProcess {
+     }
+   }
+ 
+-  request<T = any>(method: string, params: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
++  request<T = any>(
++    method: string,
++    params: unknown,
++    timeoutMs?: number,
++    signal?: AbortSignal,
++    opts?: { readonly inactivity?: boolean },
++  ): Promise<T> {
+     if (this.closed) {
+       return Promise.reject(new Error(`Cannot call ${method}: agy acp process is closed`))
+     }
+@@ -815,11 +1083,13 @@ export class AcpProcess {
+       )
+     }
+     const id = this.nextId++
++    const hasTimeout = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
++    const inactivityMs = hasTimeout && opts?.inactivity ? timeoutMs : undefined
+     return new Promise<T>((resolve, reject) => {
+-      let timer: ReturnType<typeof setTimeout> | undefined
++      let entry!: PendingRpc
+       const onAbort = () => {
+         if (this.pending.has(id)) {
+-          if (timer) clearTimeout(timer)
++          if (entry.timer) clearTimeout(entry.timer)
+           this.pending.delete(id)
+           try {
+             signal?.removeEventListener("abort", onAbort)
+@@ -831,26 +1101,33 @@ export class AcpProcess {
+         }
+       }
+       const cleanup = () => {
+-        if (timer) clearTimeout(timer)
++        if (entry.timer) clearTimeout(entry.timer)
+         if (signal && onAbort) {
+           try {
+             signal.removeEventListener("abort", onAbort)
+           } catch {}
+         }
+       }
+-      timer =
+-        timeoutMs && timeoutMs > 0
+-          ? setTimeout(() => {
+-              this.pending.delete(id)
+-              try {
+-                signal?.removeEventListener("abort", onAbort)
+-              } catch {}
+-              const err = new Error(`ACP request ${method} timed out after ${timeoutMs}ms`)
+-              ;(err as any).acpTimeout = true
+-              reject(err)
+-            }, timeoutMs)
+-          : undefined
+-      this.pending.set(id, { resolve, reject, timer, signal, onAbort })
++      entry = {
++        resolve,
++        reject,
++        method,
++        inactivityMs,
++        timer:
++          hasTimeout && !inactivityMs
++            ? setTimeout(() => {
++                this.pending.delete(id)
++                try {
++                  signal?.removeEventListener("abort", onAbort)
++                } catch {}
++                reject(new AcpTimeoutError(method, timeoutMs!))
++              }, timeoutMs)
++            : undefined,
++        signal,
++        onAbort,
++      }
++      if (inactivityMs) this.armInactivityTimer(id, entry)
++      this.pending.set(id, entry)
+       if (signal) {
+         try {
+           signal.addEventListener("abort", onAbort, { once: true })
+@@ -950,13 +1227,28 @@ export class AcpProcess {
+     if (params?.apiKey) {
+       payload._meta = { apiKey: params.apiKey }
+     }
++    const interactive = methodId === "oauth-personal"
++    if (interactive) {
++      if (personalOAuth.inFlight) {
++        throw new Error("Antigravity OAuth sign-in is in progress. Finish signing in, then retry.")
++      }
++      const remaining = personalOAuth.retryAt - Date.now()
++      if (remaining > 0) {
++        throw new Error(`Antigravity OAuth sign-in recently failed. Please retry in ${Math.ceil(remaining / 1000)}s.`)
++      }
++      personalOAuth.retryAt = 0
++      personalOAuth.inFlight = true
++    }
+     try {
+       return await this.request("authenticate", payload, 10_000)
+     } catch (err) {
+       const msg = err instanceof Error ? err.message : String(err)
+       if (/Method not found|Unsupported client method|-32601/.test(msg)) return undefined
+       if (/already (authenticated|logged in|signed in)/i.test(msg)) return undefined
++      if (interactive) personalOAuth.retryAt = Date.now() + OAUTH_FAILURE_COOLDOWN_MS
+       throw err
++    } finally {
++      if (interactive) personalOAuth.inFlight = false
+     }
+   }
+ 
+@@ -965,7 +1257,17 @@ export class AcpProcess {
+     prompt: readonly AcpContentBlock[],
+     options?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
+   ): Promise<AcpPromptResult> {
+-    return this.request("session/prompt", { sessionId, prompt }, options?.timeoutMs ?? 0, options?.signal)
++    const effectiveTimeout =
++      options?.timeoutMs === 0
++        ? 0
++        : typeof options?.timeoutMs === "number" &&
++            Number.isFinite(options.timeoutMs) &&
++            options.timeoutMs >= 1
++          ? Math.min(Math.floor(options.timeoutMs), MAX_TIMER_MS)
++          : resolvePromptTimeoutMs(this.options.promptTimeoutMs)
++    return this.request("session/prompt", { sessionId, prompt }, effectiveTimeout, options?.signal, {
++      inactivity: effectiveTimeout > 0,
++    })
+   }
+ 
+   notifyCancel(sessionId: string): void {
+@@ -978,13 +1280,16 @@ export class AcpProcess {
+   }
+ 
+   killImmediate(): void {
+-    if (this.proc.exitCode !== null || this.proc.signalCode !== null) {
++    if (this.proc.pid === undefined || this.proc.exitCode !== null || this.proc.signalCode !== null) {
+       this.closed = true
++      this.terminating = true
++      this.releaseLock()
+       this.failAllPending(new Error("AcpProcess halted immediately"))
+       this.destroyStreams()
+       return
+     }
+-    if (this.closed) return
++    if (this.terminating) return
++    this.terminating = true
+     this.closed = true
+     this.failAllPending(new Error("AcpProcess halted immediately"))
+     this.signalProcess("SIGTERM")
+@@ -1003,13 +1308,16 @@ export class AcpProcess {
+   }
+ 
+   async dispose(): Promise<void> {
+-    if (this.proc.exitCode !== null || this.proc.signalCode !== null) {
++    if (this.proc.pid === undefined || this.proc.exitCode !== null || this.proc.signalCode !== null) {
+       this.closed = true
++      this.terminating = true
++      this.releaseLock()
+       this.failAllPending(new Error("AcpProcess disposed"))
+       this.destroyStreams()
+       return
+     }
+-    if (this.closed) return
++    if (this.terminating) return
++    this.terminating = true
+     this.closed = true
+     this.failAllPending(new Error("AcpProcess disposed"))
+     try {
+@@ -1023,6 +1331,7 @@ export class AcpProcess {
+         settled = true
+         clearTimeout(timer)
+         this.destroyStreams()
++        this.releaseLock()
+         resolve()
+       }
+       const timer = setTimeout(() => {
+diff --git a/src/conversation-lock.ts b/src/conversation-lock.ts
+new file mode 100644
+index 0000000..b72311b
+--- /dev/null
++++ b/src/conversation-lock.ts
+@@ -0,0 +1,142 @@
++import { spawn } from "node:child_process"
++import crypto from "node:crypto"
++import fs from "node:fs"
++import os from "node:os"
++import path from "node:path"
++import { buildAgySpawnEnv } from "./acp-client.js"
++
++export type LockResult =
++  | { readonly kind: "held"; readonly fd: number } // the caller owns fd and must close it (normally through LockHold)
++  | { readonly kind: "busy" } // another open file description holds this key
++  | { readonly kind: "unavailable" } // Linux with usable flock, but profile or lock file is unusable: fail closed
++  | { readonly kind: "unguarded" } // not Linux, or flock binary is missing/incompatible
++
++const LOCK_DIR = path.join(".local", "state", "opencode-antigravity-acp", "locks")
++const CONFLICT = 75
++const HELPER_TIMEOUT_MS = 3_000
++const FLOCK_PATHS = ["/usr/bin/flock", "/bin/flock"]
++
++let warnedHelper = false
++
++function warnHelperOnce(reason: string): void {
++  if (warnedHelper) return
++  warnedHelper = true
++  try {
++    console.warn(
++      `[antigravity-acp] Linux conversation lock disabled (falling back to unguarded): ${reason}`,
++    )
++  } catch {}
++}
++
++/** @internal Test helper to reset the one-time flock fallback warning. */
++export function resetConversationLockForTests(): void {
++  warnedHelper = false
++}
++
++function findFlock(): string | undefined {
++  const onPath = (process.env.PATH ?? "").split(path.delimiter).filter((d) => path.isAbsolute(d)).map((d) => path.join(d, "flock"))
++  return [...FLOCK_PATHS, ...onPath].find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return fs.statSync(p).isFile() } catch { return false } })
++}
++
++function lockFile(domain: "session" | "native", id: string): string {
++  const home = buildAgySpawnEnv().HOME || os.homedir() // the profile is exactly what the child will be given
++  if (!path.isAbsolute(home)) throw new Error("profile is not an absolute path")
++  const dir = path.join(fs.realpathSync(home), LOCK_DIR) // symlinked profiles collapse onto one directory
++  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
++  const st = fs.lstatSync(dir)
++  if (!st.isDirectory() || (st.mode & 0o022) !== 0) throw new Error("lock directory is not private")
++  return path.join(dir, crypto.createHash("sha256").update(`${domain}\0${id}`).digest("hex"))
++}
++
++export function closeLockFd(fd: number): void {
++  try {
++    fs.closeSync(fd)
++  } catch {}
++}
++
++export class LockHold {
++  private refs = 0
++  private open = true
++  private readonly held: number[]
++  private readonly nativeIds = new Set<string>()
++  constructor(fds: readonly number[]) {
++    this.held = [...fds]
++  }
++  add(fd: number, nativeId?: string): void {
++    if (!this.open) {
++      closeLockFd(fd)
++      return
++    }
++    this.held.push(fd)
++    if (nativeId !== undefined) this.nativeIds.add(nativeId)
++  }
++  // A second flock on a key this hold already owns would report busy against ourselves.
++  ownsNative(nativeId: string): boolean {
++    return this.open && this.nativeIds.has(nativeId)
++  }
++  // One claim, or undefined when the last was already dropped (a closed hold is never revived). The returned function drops it, once.
++  ref(): (() => void) | undefined {
++    if (!this.open) return undefined
++    this.refs++
++    let dropped = false
++    return () => {
++      if (dropped) return
++      dropped = true
++      if (--this.refs > 0) return
++      this.open = false
++      for (const fd of this.held.splice(0)) closeLockFd(fd)
++    }
++  }
++}
++
++export function acquireConversationLock(
++  domain: "session" | "native",
++  id: string,
++  flockPath?: string | null,
++): Promise<LockResult> {
++  if (process.platform !== "linux") return Promise.resolve({ kind: "unguarded" })
++  const flock = flockPath === undefined ? findFlock() : (flockPath ?? undefined)
++  if (!flock) {
++    warnHelperOnce("flock binary not found")
++    return Promise.resolve({ kind: "unguarded" })
++  }
++  let fd: number
++  try {
++    fd = fs.openSync(lockFile(domain, id), fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o600)
++  } catch {
++    return Promise.resolve({ kind: "unavailable" })
++  }
++  return new Promise<LockResult>((resolve) => {
++    let child: ReturnType<typeof spawn> | undefined
++    let timer: ReturnType<typeof setTimeout> | undefined
++    let settled = false
++    const done = (r: LockResult) => {
++      if (settled) return
++      settled = true
++      clearTimeout(timer)
++      if (r.kind !== "held") closeLockFd(fd)
++      resolve(r)
++    }
++    const fallback = (reason: string) => {
++      if (!settled) warnHelperOnce(reason)
++      done({ kind: "unguarded" })
++    }
++    timer = setTimeout(() => {
++      try {
++        child?.kill("SIGKILL")
++      } catch {}
++      fallback("flock helper timed out")
++    }, HELPER_TIMEOUT_MS)
++    try {
++      child = spawn(flock, ["-n", "-E", String(CONFLICT), "3"], { stdio: ["ignore", "ignore", "ignore", fd], env: {} })
++    } catch {
++      return fallback("flock binary could not be executed")
++    }
++    child.once("error", () => fallback("flock binary could not be executed"))
++    child.once("exit", (code, signal) => {
++      if (code === 0) return done({ kind: "held", fd })
++      if (code === CONFLICT) return done({ kind: "busy" })
++      fallback(`flock binary does not support -n -E ${CONFLICT} (exit=${code ?? signal ?? "unknown"})`)
++    })
++  })
++}
+diff --git a/src/history-sanitizer.ts b/src/history-sanitizer.ts
+index 4c5b814..b4a866e 100644
+--- a/src/history-sanitizer.ts
++++ b/src/history-sanitizer.ts
+@@ -11,6 +11,15 @@ export const UNSAFE_INTERNAL_SIGNATURE = /\bsession_move\b|tools\.opencode\./i
+ export const API_ERROR_ABORT_PATTERN =
+   /API error \(attempt \d+\)|RESOURCE_EXHAUSTED|Individual quota reached|\(code 429\)|\(code 403\)|PERMISSION_DENIED/i
+ 
++/**
++ * Narrower pattern for streamed `agent_message_chunk` text: matches only `agy`'s
++ * own retry-banner prefix at the start of a chunk (e.g.
++ * `⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429)`), never ordinary
++ * assistant prose or code quoting error constants like `(code 429)` or
++ * `PERMISSION_DENIED`.
++ */
++export const STREAMED_API_ERROR_PATTERN = /^\s*(?:⚠\uFE0F?[ \t]*)?API error \(attempt \d+\):/i
++
+ const ALLOWED_INSTRUCTION_KEYS = new Set([
+   "core/instructions",
+   "core/skill-guidance",
+@@ -185,7 +194,9 @@ function mergeAdjacentTextParts(parts: any[]): any[] {
+       part?.type === "text" &&
+       prev?.type === "text" &&
+       !part.providerMetadata &&
+-      !prev.providerMetadata
++      !prev.providerMetadata &&
++      !isSummaryPart(part) &&
++      !isSummaryPart(prev)
+     ) {
+       out[out.length - 1] = {
+         ...prev,
+@@ -567,13 +578,46 @@ export function hasUnseenNonAcpAssistantHistory(prompt: LanguageModelV3Prompt):
+ export const TEXT_ONLY_HANDOFF_HEADER =
+   "Historical conversation context (plain text only; not a new request; native tool/reasoning state is not replayed):"
+ 
++/** Character budget for the plain-text history handed to a fresh ACP session. */
++export const TEXT_ONLY_HANDOFF_MAX_CHARS = 16_000
++
++/** Character budget reserved for the latest OpenCode compaction summary. */
++export const TEXT_ONLY_HANDOFF_SUMMARY_CAP = 24_000
++
++/** Character budget reserved for the recent tool-activity digest. */
++export const TEXT_ONLY_HANDOFF_TOOL_DIGEST_CAP = 8_000
++
+ /** Appended when a single over-budget history line must be cut to fit. */
+ const HANDOFF_TRUNCATION_MARKER = "\n... [truncated]"
+ 
+-function extractHistoryText(msg: LanguageModelV3Prompt[number]): string {
++const SUMMARY_PREFIX = "[Prior conversation summary]"
++const SUMMARY_BLOCK_HEADER =
++  "[Earlier conversation summary — state at compaction time; later messages may supersede it]"
++const TOOL_DIGEST_HEADER = "[Recent tool activity — evidence digest, truncated]"
++const TOOL_DIGEST_MAX_ENTRIES = 12
++
++function isSummaryPart(part: any): boolean {
++  if (!part || typeof part !== "object") return false
++  if (part.type === "compaction") return true
++  if (part.type !== "text" || typeof part.text !== "string") return false
++  const trimmed = part.text.trimStart()
++  return (
++    trimmed.startsWith(`${SUMMARY_PREFIX}\n`) ||
++    trimmed.startsWith(`${SUMMARY_PREFIX}\r\n`)
++  )
++}
++
++function summaryBody(text: string): string {
++  const trimmed = text.trimStart()
++  if (!trimmed.startsWith(SUMMARY_PREFIX)) return trimmed
++  return trimmed.slice(SUMMARY_PREFIX.length).trimStart()
++}
++
++function extractHistoryText(msg: LanguageModelV3Prompt[number], dropSummary = false): string {
+   const chunks: string[] = []
+   for (const part of msg.content) {
+     if (!part || typeof part !== "object") continue
++    if (dropSummary && isSummaryPart(part)) continue
+     if (part.type === "text" && typeof (part as any).text === "string" && (part as any).text.trim()) {
+       chunks.push((part as any).text.trim())
+     }
+@@ -583,19 +627,169 @@ function extractHistoryText(msg: LanguageModelV3Prompt[number]): string {
+   return chunks.join("\n").trim()
+ }
+ 
++/**
++ * Fits a pinned section (`header\nbody`) within `maxSectionBudget` (which
++ * includes the 2-char section framing overhead used by the handoff builder).
++ * Returns undefined if the budget cannot fit the header plus a truncated body.
++ */
++function fitPinnedBlock(
++  header: string,
++  body: string,
++  maxSectionBudget: number,
++): string | undefined {
++  const maxBlockLen = maxSectionBudget - 2
++  const prefix = `${header}\n`
++  if (maxBlockLen < prefix.length + 1) return undefined
++  const full = `${prefix}${body}`
++  if (full.length <= maxBlockLen) return full
++  const availableBody = maxBlockLen - prefix.length - HANDOFF_TRUNCATION_MARKER.length
++  if (availableBody <= 0) return undefined
++  return `${prefix}${body.slice(0, availableBody)}${HANDOFF_TRUNCATION_MARKER}`
++}
++
++/**
++ * Extracts the body of the last OpenCode compaction summary so it can be pinned
++ * outside the newest-first trim. Without pinning, the summary is the oldest
++ * line and the first thing dropped once recent text exceeds the budget.
++ */
++function extractLatestSummaryBody(priorMsgs: readonly any[]): string | undefined {
++  let latest: string | undefined
++  for (const msg of priorMsgs) {
++    if (!msg || !Array.isArray(msg.content)) continue
++    for (const part of msg.content) {
++      if (!isSummaryPart(part)) continue
++      const text = typeof part.text === "string" ? part.text : ""
++      const body = summaryBody(text)
++      if (body) latest = body
++    }
++  }
++  return latest
++}
++
++function oneLine(value: string, maxLen: number): string {
++  const safe = stripUnsafeInternalLines(value)
++  const flat = safe.replace(/\s+/g, " ").trim()
++  return flat.length > maxLen ? `${flat.slice(0, maxLen)}…` : flat
++}
++
++function toolInputSummary(input: any): string {
++  if (!input || typeof input !== "object") return ""
++  for (const key of ["command", "filePath", "path", "filename", "pattern", "query", "url"]) {
++    const value = (input as any)[key]
++    if (typeof value === "string" && value.trim()) return oneLine(value, 160)
++  }
++  try {
++    return oneLine(JSON.stringify(input), 160)
++  } catch {
++    return ""
++  }
++}
++
++function toolOutputSummary(output: any): string {
++  if (output == null) return ""
++  if (typeof output === "string") return oneLine(output, 300)
++  if (typeof output === "object") {
++    const value = (output as any).value ?? (output as any).text ?? (output as any).output
++    if (typeof value === "string") return oneLine(value, 300)
++    const items = Array.isArray(value)
++      ? value
++      : Array.isArray((output as any).content)
++        ? (output as any).content
++        : undefined
++    if (items) {
++      const text = items
++        .map((item: any) => (item?.type === "text" ? String(item.text ?? "") : ""))
++        .join("\n")
++      if (text.trim()) return oneLine(text, 300)
++    }
++  }
++  try {
++    return oneLine(JSON.stringify(output), 300)
++  } catch {
++    return ""
++  }
++}
++
++interface ToolDigestEntry {
++  call: string
++  output?: string
++  hasId: boolean
++}
++
++function collectToolDigestEntries(priorMsgs: readonly any[]): ToolDigestEntry[] {
++  const entries: ToolDigestEntry[] = []
++  const byId = new Map<string, number>()
++  for (const msg of priorMsgs) {
++    if (!msg || !Array.isArray(msg.content)) continue
++    for (const part of msg.content) {
++      if (!part || typeof part !== "object") continue
++      if (part.type === "tool-call") {
++        const name = String(part.toolName ?? part.name ?? "tool")
++        if (UNSAFE_INTERNAL_SIGNATURE.test(name)) continue
++        const input = toolInputSummary(part.input)
++        const line = input ? `- ${name}: ${input}` : `- ${name}`
++        if (UNSAFE_INTERNAL_SIGNATURE.test(line)) continue
++        const hasId = Boolean(part.toolCallId)
++        entries.push({ call: line, hasId })
++        if (hasId) byId.set(String(part.toolCallId), entries.length - 1)
++      } else if (part.type === "tool-result") {
++        const out = toolOutputSummary(part.output)
++        if (!out || UNSAFE_INTERNAL_SIGNATURE.test(out)) continue
++        if (part.toolCallId) {
++          const idx = byId.get(String(part.toolCallId))
++          if (idx !== undefined && entries[idx] && !entries[idx].output) {
++            entries[idx].output = out
++          }
++        } else if (entries.length > 0) {
++          const last = entries[entries.length - 1]
++          if (!last.hasId && !last.output) last.output = out
++        }
++      }
++    }
++  }
++  return entries
++}
++
++/**
++ * Formats a compact evidence digest of recent tool calls with truncated
++ * outputs within `maxSectionBudget` (including 2-char section framing).
++ * Drops oldest entries first so the most recent tool evidence survives.
++ */
++function formatToolDigest(
++  entries: readonly ToolDigestEntry[],
++  maxSectionBudget: number,
++): string | undefined {
++  if (entries.length === 0) return undefined
++  const maxBlockLen = maxSectionBudget - 2
++  const prefix = `${TOOL_DIGEST_HEADER}\n`
++  if (maxBlockLen < prefix.length + 1) return undefined
++
++  const recent = entries.slice(-TOOL_DIGEST_MAX_ENTRIES)
++  const entryLines = recent.map((entry) =>
++    entry.output ? `${entry.call}\n  → ${entry.output}` : entry.call,
++  )
++  const maxBodyLen = maxBlockLen - prefix.length
++  while (entryLines.length > 1 && entryLines.join("\n").length > maxBodyLen) {
++    entryLines.shift()
++  }
++  return fitPinnedBlock(TOOL_DIGEST_HEADER, entryLines.join("\n"), maxSectionBudget)
++}
++
+ /**
+  * T3-Code-style `create_with_handoff` prompt builder (v0.2.0).
+- * Plain-text-only handoff: ONLY `[Historical user]` / `[Historical assistant]`
+- * text turns (capped at `maxChars`, default 16,000), dropping all reasoning,
+- * tool calls, tool results, schemas, todos, and approvals — followed by the
+- * latest raw user prompt + attachments. Zero `<workspace_tools_bridge>`,
+- * zero OpenCode system prompt, zero tool schema injection.
++ * Plain-text-only handoff: pins the latest compaction summary and a compact
++ * recent tool-activity digest (proportionally bounded inside `maxChars`,
++ * default 16,000), followed by newest-first `[Historical user]` /
++ * `[Historical assistant]` text turns, then the latest raw user prompt +
++ * attachments. Drops native tool replay, reasoning, schemas, todos, approvals,
++ * and historical attachments. Zero `<workspace_tools_bridge>`, zero OpenCode
++ * system prompt, zero tool schema injection.
+  */
+ export function buildTextOnlyHandoffPromptBlocks(
+   prompt: LanguageModelV3Prompt,
+   options?: { readonly maxChars?: number },
+ ): AcpContentBlock[] {
+-  const maxChars = options?.maxChars ?? 16_000
++  const maxChars = options?.maxChars ?? TEXT_ONLY_HANDOFF_MAX_CHARS
+   const nonSystem = prompt.filter((m) => m.role !== "system")
+   if (nonSystem.length === 0) {
+     return [{ type: "text", text: "Continue." }]
+@@ -613,18 +807,50 @@ export function buildTextOnlyHandoffPromptBlocks(
+     // Local plugin status/cooldown notices are harness output, not conversation
+     // history — never send them upstream as `[Historical assistant]` lines.
+     if (isLocalStatusMessage(msg as any)) continue
+-    const text = extractHistoryText(msg)
++    const text = extractHistoryText(msg, true)
+     if (!text) continue
+     lines.push(msg.role === "user" ? `[Historical user]: ${text}` : `[Historical assistant]: ${text}`)
+   }
+ 
+-  // Newest-first budget: drop oldest lines first so the most recent context survives.
+-  // The header line is framing overhead reserved up front (the "\n\n"
+-  // separators and trailing newline are already counted by the +2 per line
+-  // below), so the entire historical block (excluding the latest user prompt)
+-  // never exceeds maxChars. The truncation marker length is reserved too.
++  // Pin the compaction summary and a short tool digest ahead of the rolling
++  // window, proportionally capped inside `maxChars` so the total historical
++  // block never exceeds `maxChars` and recent turns keep a guaranteed floor.
+   const framingOverhead = TEXT_ONLY_HANDOFF_HEADER.length
+-  const budget = Math.max(0, maxChars - framingOverhead)
++  const available = Math.max(0, maxChars - framingOverhead)
++  const recentFloor = lines.length > 0 ? Math.floor(available * 0.4) : 0
++  const pinnedBudget = Math.max(0, available - recentFloor)
++
++  const summaryRaw = extractLatestSummaryBody(priorMsgs)
++  const digestEntries = collectToolDigestEntries(priorMsgs)
++
++  const digestReserve =
++    digestEntries.length > 0
++      ? Math.min(TEXT_ONLY_HANDOFF_TOOL_DIGEST_CAP, Math.floor(pinnedBudget * 0.25))
++      : 0
++  const summaryBudget = Math.min(
++    TEXT_ONLY_HANDOFF_SUMMARY_CAP,
++    Math.max(0, pinnedBudget - digestReserve),
++  )
++  const summary = summaryRaw
++    ? fitPinnedBlock(SUMMARY_BLOCK_HEADER, summaryRaw, summaryBudget)
++    : undefined
++  const summaryUsed = summary ? summary.length + 2 : 0
++
++  const digestBudget = Math.min(
++    TEXT_ONLY_HANDOFF_TOOL_DIGEST_CAP,
++    Math.max(0, pinnedBudget - summaryUsed),
++  )
++  const digest = formatToolDigest(digestEntries, digestBudget)
++
++  const pinned = [summary, digest].filter((block): block is string => Boolean(block))
++  const pinnedOverhead = pinned.reduce((sum, block) => sum + block.length + 2, 0)
++
++  // Newest-first budget: drop oldest lines first so the most recent context survives.
++  // The header line and pinned blocks are framing overhead reserved up front
++  // (the "\n\n" separators and trailing newline are already counted by the +2
++  // per line below), so the whole historical block (excluding the latest user
++  // prompt) never exceeds maxChars. The truncation marker length is reserved too.
++  const budget = Math.max(0, available - pinnedOverhead)
+   let total = lines.reduce((sum, l) => sum + l.length + 2, 0)
+   while (lines.length > 1 && total > budget) {
+     const dropped = lines.shift()!
+@@ -639,10 +865,12 @@ export function buildTextOnlyHandoffPromptBlocks(
+   }
+ 
+   const blocks: AcpContentBlock[] = []
+-  if (lines.length > 0) {
++  const sections = [...pinned]
++  if (lines.length > 0) sections.push(lines.join("\n\n"))
++  if (sections.length > 0) {
+     blocks.push({
+       type: "text",
+-      text: `${TEXT_ONLY_HANDOFF_HEADER}\n${lines.join("\n\n")}\n`,
++      text: `${TEXT_ONLY_HANDOFF_HEADER}\n${sections.join("\n\n")}\n`,
+     })
+   }
+ 
+@@ -773,16 +1001,16 @@ export function isSyntheticRestartAfterError(prompt: LanguageModelV3Prompt): boo
+   for (let i = nonSystem.length - 2; i >= 0; i--) {
+     const msg = nonSystem[i]
+     if (msg.role !== "assistant") continue
+-    const assistantText = msg.content
++    const textParts = msg.content
+       .filter(
+         (p): p is { type: "text"; text: string } =>
+           p.type === "text" && typeof p.text === "string",
+       )
+       .map((p) => p.text)
+-      .join("\n")
+-    return (
+-      assistantText.includes("Antigravity ACP halted") ||
+-      API_ERROR_ABORT_PATTERN.test(assistantText)
++    return textParts.some(
++      (part) =>
++        part.includes("Antigravity ACP halted") ||
++        part.split(/\r?\n/).some((line) => STREAMED_API_ERROR_PATTERN.test(line)),
+     )
+   }
+ 
+diff --git a/src/index.ts b/src/index.ts
+index e848b23..2ec158e 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -8,6 +8,7 @@ import {
+ } from "./history-sanitizer.js"
+ import { AcpRpc } from "./rpc.js"
+ import { SessionBridgeManager } from "./session-bridge.js"
++import { summarizeTitleFromMessages } from "./title.js"
+ 
+ function buildModelEntries(models: readonly AcpDiscoveredModel[], bridgeGeneration: string): any[] {
+   return models.map((m) => ({
+@@ -42,23 +43,6 @@ function buildModelEntries(models: readonly AcpDiscoveredModel[], bridgeGenerati
+   }))
+ }
+ 
+-function summarizeTitleFromMessages(messages: readonly any[]): string | undefined {
+-  let hasNonTextUserPart = false
+-  for (const msg of messages) {
+-    if (msg?.role !== "user" || !Array.isArray(msg.content)) continue
+-    const text = msg.content
+-      .filter((p: any) => p?.type === "text" && typeof p.text === "string")
+-      .map((p: any) => p.text)
+-      .join(" ")
+-      .replace(/\s+/g, " ")
+-      .trim()
+-    if (text) return text.length > 60 ? `${text.slice(0, 57)}...` : text
+-    if (msg.content.some((p: any) => p?.type !== "text")) hasNonTextUserPart = true
+-  }
+-  // An image- or file-only first message still gets a local title instead of an ACP turn.
+-  return hasNonTextUserPart ? "Attachment" : undefined
+-}
+-
+ export default Plugin.define({
+   id: ACP_PROVIDER_ID,
+   effect: (ctx) =>
+@@ -72,7 +56,7 @@ export default Plugin.define({
+ 
+       yield* Effect.addFinalizer(() => Effect.promise(() => bridge.disposeAll()))
+ 
+-      const cacheStatus = yield* Effect.promise(() => bridge.loadCachedModels())
++      yield* Effect.promise(() => bridge.loadCachedModels())
+ 
+       yield* ctx.provider.transform((editor) => {
+         if (editor.get(ACP_PROVIDER_ID as any)) {
+@@ -174,9 +158,9 @@ export default Plugin.define({
+         "title",
+         (input) =>
+           Effect.sync(() => {
+-            if (input.result) return
++            if (input.result !== undefined) return
+             const derived = summarizeTitleFromMessages(input.messages as any[])
+-            if (derived) input.result = derived
++            if (derived !== undefined) input.result = derived
+           }),
+         { providerID: ACP_PROVIDER_ID as any },
+       )
+@@ -206,7 +190,8 @@ export default Plugin.define({
+         },
+         warmSession: (input) => {
+           const { sessionID } = input as { sessionID?: string }
+-          return Effect.promise(() => bridge.warmSession(sessionID))
++          // Older GUIs call this on tab/model changes. Start ACP only on a real turn.
++          return Effect.sync(() => bridge.getState(sessionID ?? ""))
+         },
+         reloadModels: () =>
+           Effect.gen(function* () {
+@@ -216,39 +201,48 @@ export default Plugin.define({
+           }).pipe(Effect.orDie),
+       })
+ 
+-      if (cacheStatus.stale) {
+-        yield* Effect.forkScoped(
+-          Effect.promise(() => bridge.refreshModelsInBackground()).pipe(
+-            Effect.catch(() => Effect.void),
+-          ),
+-        )
+-      }
+-
+-      // Ensure Stop / Esc / failures / session deletion interrupt or dispose `agy acp` cleanly
++      // Ensure Stop / Esc / failures / session deletion interrupt or dispose `agy acp` cleanly.
++      // Catch rejections and defects per event so one failing handler never kills the subscription.
++      const logEventError = (evt: any, cause: unknown) =>
++        Effect.logWarning("Antigravity ACP event handler failed", {
++          eventType: typeof evt?.type === "string" ? evt.type : "unknown",
++          error: cause instanceof Error ? cause.message : String(cause),
++        })
+       yield* Effect.forkScoped(
+         ctx.event
+           .subscribe({
+             types: ["session.execution.interrupted", "session.execution.failed", "session.deleted"],
+           })
+           .pipe(
+-            Stream.runForEach((evt: any) => {
+-              const sid = evt?.data?.sessionID
+-              if (typeof sid !== "string" || sid.length === 0 || !bridge.hasSession(sid)) {
+-                return Effect.void
+-              }
+-              return Effect.promise(async () => {
+-                if (evt.type === "session.deleted") {
+-                  await bridge.deleteSession(sid)
+-                  return
++            Stream.runForEach((evt: any) =>
++              Effect.suspend(() => {
++                const sid = evt?.data?.sessionID
++                if (typeof sid !== "string" || sid.length === 0) {
++                  return Effect.void
++                }
++                if (evt.type !== "session.deleted" && !bridge.hasSession(sid)) {
++                  return Effect.void
+                 }
+-                await bridge.handleInterrupt(
+-                  sid,
+-                  evt.type === "session.execution.interrupted"
+-                    ? "Interrupted by user"
+-                    : "Session execution failed",
+-                )
+-              })
+-            }),
++                return Effect.tryPromise({
++                  try: async () => {
++                    if (evt.type === "session.deleted") {
++                      await bridge.deleteSession(sid)
++                      return
++                    }
++                    await bridge.handleInterrupt(
++                      sid,
++                      evt.type === "session.execution.interrupted"
++                        ? "Interrupted by user"
++                        : "Session execution failed",
++                    )
++                  },
++                  catch: (err) => err,
++                })
++              }).pipe(
++                Effect.catch((err) => logEventError(evt, err)),
++                Effect.catchDefect((defect) => logEventError(evt, defect)),
++              ),
++            ),
+             Effect.catch(() => Effect.void),
+           ),
+       )
+diff --git a/src/permission-bridge.ts b/src/permission-bridge.ts
+new file mode 100644
+index 0000000..1700a4a
+--- /dev/null
++++ b/src/permission-bridge.ts
+@@ -0,0 +1,64 @@
++import type { Plugin } from "@opencode/plugin/effect"
++import { Effect } from "effect"
++import type { AcpPermissionOption, AcpPermissionOutcome, AcpPermissionRequestParams } from "./acp-client.js"
++import { isShellRelay, type ShellBridge } from "./shell-bridge.js"
++import type { ToolSession } from "./tool-catalog.js"
++
++type Permission = Pick<Plugin.Context["permission"], "assert">
++type PermissionInput = Parameters<Permission["assert"]>[0]
++
++function exactOptions(options: readonly AcpPermissionOption[]) {
++  return {
++    allowOpt: options.find((o) => o?.kind === "allow_once"),
++    denyOpt: options.find((o) => o?.kind === "reject_once"),
++  }
++}
++
++function select(option: AcpPermissionOption | undefined): AcpPermissionOutcome {
++  return option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" }
++}
++
++export async function handlePermissionRequest(
++  permission: Permission,
++  shell: ShellBridge,
++  session: ToolSession & { readonly sessionID: string },
++  params: AcpPermissionRequestParams,
++): Promise<AcpPermissionOutcome> {
++  const options = params?.options ?? []
++  const call = params?.toolCall
++  const name = String(call?.name ?? call?.kind ?? "unknown")
++  const shellRequest = isShellRelay(name, call?.rawInput)
++  const choices = shellRequest ? shell.permissionOptions(session, options) : exactOptions(options)
++  if (!choices) return { outcome: "cancelled" }
++  if (!choices.allowOpt) return select(choices.denyOpt)
++
++  // Auto mode keeps bypassing the OpenCode permission prompt; OpenCode itself enforces real permissions.
++  if (session.mode === "auto") {
++    return select(choices.allowOpt)
++  }
++
++  const agent = session.contextSnapshot?.agent
++  if (!agent) return select(choices.denyOpt)
++
++  const title = String(call?.title ?? name)
++  const resources: string[] = []
++  if (Array.isArray(call?.locations)) {
++    for (const loc of call.locations) {
++      if (loc?.path) resources.push(loc.path)
++    }
++  }
++  if (resources.length === 0) resources.push(title)
++
++  try {
++    await Effect.runPromise(permission.assert({
++      sessionID: session.sessionID as PermissionInput["sessionID"],
++      agent: agent as PermissionInput["agent"],
++      action: `antigravity.${call?.kind ?? name}`,
++      resources,
++      metadata: { tool: name, title, rawInput: call?.rawInput },
++    }))
++    return select(choices.allowOpt)
++  } catch {
++    return select(choices.denyOpt)
++  }
++}
+diff --git a/src/session-bridge.ts b/src/session-bridge.ts
+index 95d3eec..d591ac3 100644
+--- a/src/session-bridge.ts
++++ b/src/session-bridge.ts
+@@ -9,6 +9,7 @@ import type { Plugin } from "@opencode/plugin/effect"
+ import { Effect } from "effect"
+ import {
+   AcpProcess,
++  AcpTimeoutError,
+   AgyNotFoundError,
+   FALLBACK_MODELS,
+   buildModelCatalog,
+@@ -16,6 +17,8 @@ import {
+   hasLiveModelCatalog,
+   isStructuredQuotaError,
+   resolveAcpModelTarget,
++  resolveIdleTimeoutMs,
++  resolvePromptTimeoutMs,
+   type AcpDiscoveredModel,
+   type AcpElicitationRequestParams,
+   type AcpElicitationResponse,
+@@ -29,23 +32,34 @@ import { logNativeTool } from "./debug-tools-log.js"
+ import {
+   ACP_PROVIDER_ID,
+   API_ERROR_ABORT_PATTERN,
++  STREAMED_API_ERROR_PATTERN,
+   buildTextOnlyHandoffPromptBlocks,
+   buildThinAcpPromptBlocks,
+   extractToolResultsFromPrompt,
+   hasUnseenNonAcpAssistantHistory,
+   isSyntheticRestartAfterError,
+ } from "./history-sanitizer.js"
+-import { McpRelayServer, type McpCallToolResult, type McpToolDescriptor } from "./mcp-relay.js"
++import { McpRelayServer, type McpCallToolResult } from "./mcp-relay.js"
++import { acquireConversationLock, LockHold } from "./conversation-lock.js"
+ import { mapNativeTool } from "./native-tool-map.js"
++import { handlePermissionRequest as bridgeHandlePermissionRequest } from "./permission-bridge.js"
+ import { readAcpPreamble } from "./preamble.js"
+ import {
+   elicitationToQuestions,
+   parseQuestionToolAnswers,
+   type OpenCodeQuestion,
+ } from "./question-bridge.js"
++import { isShellRelay, ShellBridge } from "./shell-bridge.js"
++import {
++  acpToolsSignatureFor,
++  OPENCODE_QUESTION_TOOL,
++  refreshDescriptors,
++  snapshotFor,
++  type SessionContextSnapshot,
++  type ToolContext,
++} from "./tool-catalog.js"
+ 
+-/** OpenCode's built-in tool that asks the user questions. */
+-const OPENCODE_QUESTION_TOOL = "question"
++export type { SessionContextSnapshot } from "./tool-catalog.js"
+ 
+ export type AcpMode = "auto" | "accept-edits" | "default" | "plan"
+ 
+@@ -56,6 +70,14 @@ class PluginDisposedError extends Error {
+   }
+ }
+ 
++class ConversationLockError extends Error {
++  constructor(readonly busy: boolean) { super(busy ? "Conversation is in use" : "Conversation lock is unavailable") }
++}
++
++const BUSY_TEXT = "Another Antigravity process is still using this conversation. Nothing was sent. Send a new message after it has stopped."
++const LOCK_UNAVAILABLE_TEXT = "Antigravity could not take the single-writer lock, so nothing was started."
++const RESET_BUSY_TEXT = "Another Antigravity process is still using this conversation, so it was not reset."
++
+ /**
+  * Thrown when an in-flight `ensureAcpSession` start is invalidated by a
+  * concurrent `setCodeMode()` / `resetSession()` (mode flip or generation bump).
+@@ -69,31 +91,14 @@ class StaleAcpStartError extends Error {
+   }
+ }
+ 
+-const NATIVE_SHADOWED_TOOLS = new Set([
+-  "read",
+-  "write",
+-  "edit",
+-  "multiedit",
+-  "apply_patch",
+-  "bash",
+-  "shell",
+-  "grep",
+-  "glob",
+-  "ls",
+-  "list",
+-  // agy's own ask_question is bridged to this tool, so don't offer it twice.
+-  OPENCODE_QUESTION_TOOL,
+-])
+-
+-export interface SessionContextSnapshot {
+-  readonly systemText: string
+-  readonly agent: string
+-  readonly toolSignature: string
+-  readonly tools: Record<string, { readonly description: string; readonly input: any }>
+-  readonly mcpSafeToOriginal: Map<string, string>
+-  readonly mcpDescriptors: McpToolDescriptor[]
++function isOpenCodeRelayTool(name: string, input: unknown): boolean {
++  return name.startsWith("mcp_oc_") ||
++    (name === "call_mcp_tool" &&
++      typeof input === "object" &&
++      input !== null &&
++      "ServerName" in input &&
++      input.ServerName === "oc")
+ }
+-
+ export interface SessionPublicState {
+   readonly sessionID: string
+   readonly mode: AcpMode
+@@ -142,6 +147,7 @@ interface ActiveTurn {
+   readonly pendingMcpCalls: Map<string, PendingMcpCall>
+   readonly dispatchedCallIds: Set<string>
+   flushTimer?: ReturnType<typeof setTimeout>
++  inactivityResume?: () => void
+   promptSettled: boolean
+   abortedOnApiError?: boolean
+   promptResult?: AcpPromptResult
+@@ -149,6 +155,7 @@ interface ActiveTurn {
+ }
+ 
+ interface BridgeSession {
++  hold?: LockHold
+   readonly sessionID: string
+   cwd: string
+   mode: AcpMode
+@@ -178,6 +185,8 @@ interface BridgeSession {
+    * Consumed by the next real turn, which restores context via text handoff.
+    */
+   pendingFreshHandoff?: boolean
++  /** Native id of the empty replacement session the flag above was armed for. */
++  pendingFreshHandoffId?: string
+   /** Warming can create a session before its first prompt is dispatched. */
+   pendingPreambleSessionId?: string
+   /**
+@@ -197,6 +206,14 @@ interface BridgeSession {
+    * session instead of reusing a stale 0-tool id.
+    */
+   acpToolsSignature?: string
++  /** Idle child reaper timer (cleared on work/exit/dispose; reaps child while keeping stored session ID). */
++  idleTimer?: ReturnType<typeof setTimeout>
++  /** In-flight setMode RPC count so the idle reaper never stops a child mid-mode-change. */
++  modeSetPending?: number
++  /** In-flight primary requests awaiting teardown/setup so auxiliary requests fail fast instead of racing. */
++  primaryPending?: number
++  /** Relayed call IDs dispatched by turns that ended before results arrived (bounded, cleared on fresh user input). */
++  abandonedCallIds?: Set<string>
+ }
+ 
+ interface WarmSpare {
+@@ -209,7 +226,6 @@ const STORAGE_KEY_PREFIX = "antigravity-acp:session:"
+ const PREAMBLE_STORAGE_KEY_PREFIX = "antigravity-acp:preamble:"
+ const COOLDOWN_STORAGE_KEY = "antigravity-acp:cooldown"
+ const MODEL_CATALOG_STORAGE_KEY = "antigravity-acp:model-catalog:v1"
+-const MODEL_CATALOG_TTL_MS = 6 * 60 * 60 * 1000
+ // OpenCode's placeholder title: absent, or exactly "New session - <ISO time>" / "Child session - <ISO time>".
+ const DEFAULT_SESSION_TITLE_RE =
+   /^(New session|Child session) - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+@@ -260,6 +276,26 @@ const COOLDOWN_BUCKETS: readonly CooldownBucket[] = ["global", "claude-gpt", "ge
+  */
+ const SETTLING_PROMPT_TIMEOUT_MS = 2000
+ 
++const ABANDONED_CALL_TEXT =
++  "The Antigravity turn that asked for this tool had already ended, so its result was not sent. Send a new message to continue."
++const MAX_ABANDONED_CALL_IDS = 32
++
++// A primary request that only carries the result of a call whose turn had already ended: a real tool-result
++// for one of `ids` and no user message after the first message naming an id. Any later user message is fresh input.
++function isAbandonedContinuation(
++  prompt: LanguageModelV3CallOptions["prompt"],
++  ids: ReadonlySet<string>,
++): boolean {
++  if (ids.size === 0 || extractToolResultsFromPrompt(prompt, ids).size === 0) return false
++  const msgs = prompt.filter((m) => m.role !== "system")
++  const first = msgs.findIndex(
++    (m) =>
++      (m.role === "assistant" || m.role === "tool") &&
++      m.content.some((p) => (p.type === "tool-call" || p.type === "tool-result") && ids.has(p.toolCallId)),
++  )
++  return first >= 0 && !msgs.slice(first + 1).some((m) => m.role === "user")
++}
++
+ /**
+  * Maps a model ID to its upstream quota pool. Claude & GPT models share one
+  * pool, Gemini & Orchestrator models share another, everything else is "other".
+@@ -280,12 +316,10 @@ function isGlobalBreakerError(message: string): boolean {
+ }
+ 
+ let sharedCatalog: readonly AcpDiscoveredModel[] | undefined
+-let sharedCatalogUpdatedAt = 0
+ let sharedDiscoveryPromise: Promise<readonly AcpDiscoveredModel[]> | undefined
+ 
+ export function resetSharedCatalogForTests(): void {
+   sharedCatalog = undefined
+-  sharedCatalogUpdatedAt = 0
+   sharedDiscoveryPromise = undefined
+ }
+ 
+@@ -330,13 +364,23 @@ function buildUsage(
+     rawTotal !== undefined && rawOutput !== undefined
+       ? Math.max(0, rawTotal - rawOutput)
+       : undefined
+-  const fallbackContext =
++  const activeContext =
+     typeof activeContextUsed === "number" &&
+     Number.isFinite(activeContextUsed) &&
+     activeContextUsed > 0
+       ? activeContextUsed
+       : undefined
+-  const inputTotal = rawInput ?? derivedInputFromTotal ?? fallbackContext
++  const promptInput = rawInput ?? derivedInputFromTotal
++  // `agy acp` returns turn-cumulative input tokens in `session/prompt` `usage`
++  // (summing across every internal tool-call step), while `usage_update.used`
++  // tracks live single-request context window occupancy. Single-step turns
++  // report `used === 0` or `used >= promptInput` (often `input + output`);
++  // clamp `inputTotal` to `activeContext` only when `promptInput` exceeds it
++  // so multi-step turns reflect actual window occupancy.
++  const inputTotal =
++    promptInput !== undefined && activeContext !== undefined && promptInput > activeContext
++      ? activeContext
++      : (promptInput ?? activeContext)
+   const cacheRead =
+     rawCacheRead !== undefined && inputTotal !== undefined
+       ? Math.min(rawCacheRead, inputTotal)
+@@ -367,64 +411,6 @@ function buildUsage(
+   }
+ }
+ 
+-function sanitizeMcpToolName(name: string, used: Set<string>): string {
+-  let base = name.replace(/[^a-zA-Z0-9_-]/g, "_")
+-  if (!base) base = "tool"
+-  let candidate = base
+-  let n = 2
+-  while (used.has(candidate)) {
+-    candidate = `${base}_${n++}`
+-  }
+-  used.add(candidate)
+-  return candidate
+-}
+-
+-function enrichMcpToolDescription(toolName: string, rawDescription: string): string {
+-  const base = rawDescription.trim() || `OpenCode tool: ${toolName}`
+-  if (toolName === "subagent") {
+-    return `${base}\n\nOpenCode agents include "explore" (read-only search/review), "general", "build", and "plan". Optional \`model\` uses "<provider>/<modelID>" (run \`opencode models\` only if you need to look up an exact model ID).`
+-  }
+-  if (toolName === "execute") {
+-    return `${base}\n\nOpenCode Code Mode JavaScript runtime: call \`await tools.<namespace>.<tool>(...)\` or \`await search({ query })\` to inspect hidden MCP and workspace tool namespaces.`
+-  }
+-  return base
+-}
+-
+-function buildDescriptors(
+-  tools: Record<string, { readonly description: string; readonly input: any }>,
+-  includeNativeShadowed: boolean,
+-): { mcpDescriptors: McpToolDescriptor[]; mcpSafeToOriginal: Map<string, string> } {
+-  const used = new Set<string>()
+-  const mcpSafeToOriginal = new Map<string, string>()
+-  const mcpDescriptors: McpToolDescriptor[] = []
+-
+-  for (const [toolName, info] of Object.entries(tools)) {
+-    if (toolName === ACP_PROVIDER_ID) continue
+-    if (!includeNativeShadowed && NATIVE_SHADOWED_TOOLS.has(toolName)) continue
+-    const safeName = sanitizeMcpToolName(toolName, used)
+-    mcpSafeToOriginal.set(safeName, toolName)
+-    mcpDescriptors.push({
+-      name: safeName,
+-      description: enrichMcpToolDescription(toolName, info.description || ""),
+-      inputSchema: info.input,
+-    })
+-  }
+-  return { mcpDescriptors, mcpSafeToOriginal }
+-}
+-
+-/**
+- * Signature of the MCP tool set that `agy acp` actually sees for a session
+- * (`tools/list` is fetched once at session/new and cached per acpSessionId).
+- * Pure ACP is a constant; Code Mode fingerprints the live snapshot so a
+- * warmed empty-list session or a mid-session tool change is detectable.
+- */
+-function acpToolsSignatureFor(s: BridgeSession): string {
+-  if (!s.codeModeEnabled) return "pure"
+-  const snap = s.contextSnapshot
+-  if (!snap) return "code:__missing__"
+-  return `code:${snap.toolSignature}`
+-}
+-
+ function extractToolContentText(update: AcpSessionUpdate): unknown {
+   if (update.rawOutput !== undefined) return update.rawOutput
+   if (Array.isArray(update.content)) {
+@@ -442,6 +428,25 @@ function extractToolContentText(update: AcpSessionUpdate): unknown {
+   return { status: update.status ?? "completed", title: update.title }
+ }
+ 
++/**
++ * Default tool bridge for new sessions: `ANTIGRAVITY_ACP_CODE_MODE=off|on`
++ * wins, then the `codeMode` plugin option, then Code Mode.
++ */
++export function resolveDefaultCodeMode(
++  options: Readonly<Record<string, unknown>> | undefined,
++  env: NodeJS.ProcessEnv = process.env,
++): boolean {
++  const parse = (value: unknown): boolean | undefined => {
++    if (typeof value === "boolean") return value
++    if (typeof value !== "string") return undefined
++    const v = value.trim().toLowerCase()
++    if (v === "off" || v === "false" || v === "0") return false
++    if (v === "on" || v === "true" || v === "1") return true
++    return undefined
++  }
++  return parse(env.ANTIGRAVITY_ACP_CODE_MODE) ?? parse(options?.codeMode) ?? true
++}
++
+ export class SessionBridgeManager {
+   readonly mcpRelay: McpRelayServer
+   private sessions = new Map<string, BridgeSession>()
+@@ -449,6 +454,7 @@ export class SessionBridgeManager {
+   private onStateChanged?: (sessionID: string) => void
+   private onCatalogChanged?: () => void
+   private discoverModelsFn: (cwd: string) => Promise<readonly AcpDiscoveredModel[]>
++  private readonly flockPath?: string | null
+   private createProcFn: (options: AcpProcessOptions) => AcpProcess
+   private cooldownsByBucket = new Map<CooldownBucket, { until: number; reason: string }>()
+   private cooldownLoadPromise?: Promise<void> | null
+@@ -465,6 +471,10 @@ export class SessionBridgeManager {
+    */
+   private warmedIdleSessions: string[] = []
+   private readonly readPreamble: typeof readAcpPreamble
++  private readonly idleTimeoutMs: number
++  private readonly promptTimeoutMs: number
++  private readonly defaultCodeModeEnabled: boolean
++  private readonly shell: ShellBridge
+ 
+   constructor(
+     private readonly ctx: Plugin.Context,
+@@ -475,14 +485,73 @@ export class SessionBridgeManager {
+       readonly discoverModels?: (cwd: string) => Promise<readonly AcpDiscoveredModel[]>
+       /** Injectable proc factory for tests; defaults to real `AcpProcess`. */
+       readonly createProc?: (options: AcpProcessOptions) => AcpProcess
++      /** Injectable flock binary path for tests (`null` simulates a missing binary). */
++      readonly flockPath?: string | null
+       readonly readPreamble?: typeof readAcpPreamble
++      readonly defaultCodeModeEnabled?: boolean
+     },
+   ) {
+     this.onStateChanged = onStateChanged
+     this.onCatalogChanged = options?.onCatalogChanged
+     this.discoverModelsFn = options?.discoverModels ?? ((cwd) => discoverAcpModels(cwd))
+-    this.createProcFn = options?.createProc ?? ((opts) => new AcpProcess(opts))
++    this.flockPath = options?.flockPath
++    this.createProcFn = options?.createProc
++      ? (opts) => {
++          let release: (() => void) | undefined
++          const drop = () => {
++            const fn = release
++            release = undefined
++            fn?.()
++          }
++          const attach = (hold: LockHold) => {
++            const next = hold.ref()
++            if (!next) throw new Error("conversation lock was already released")
++            drop()
++            release = next
++          }
++          if (opts.lockHold) attach(opts.lockHold)
++          try {
++            const proc = options.createProc!({
++              ...opts,
++              onExit: (...args) => {
++                drop()
++                opts.onExit?.(...args)
++              },
++            })
++            const dispose = proc.dispose.bind(proc)
++            proc.dispose = async () => {
++              try {
++                await dispose()
++              } finally {
++                drop()
++              }
++            }
++            if (typeof proc.killImmediate === "function") {
++              const killImmediate = proc.killImmediate.bind(proc)
++              proc.killImmediate = () => {
++                try {
++                  killImmediate()
++                } finally {
++                  drop()
++                }
++              }
++            }
++            if (typeof (proc as any).attachLockHold !== "function") {
++              ;(proc as any).attachLockHold = (hold: LockHold) => {
++                if (proc.isClosed) throw new Error("ACP process is closed")
++                attach(hold)
++              }
++            }
++            return proc
++          } catch (err) {
++            drop()
++            throw err
++          }
++        }
++      : (opts) => new AcpProcess(opts)
+     this.readPreamble = options?.readPreamble ?? readAcpPreamble
++    this.defaultCodeModeEnabled = options?.defaultCodeModeEnabled ?? resolveDefaultCodeMode(ctx.options)
++    this.shell = new ShellBridge(ctx.options?.bridgeNativeTools)
+     if (sharedCatalog && sharedCatalog.length > 0) {
+       this.catalog = sharedCatalog
+     }
+@@ -494,6 +563,9 @@ export class SessionBridgeManager {
+       callTool: (sessionID, toolName, args, signal) =>
+         this.handleIncomingMcpCall(sessionID, toolName, args, signal),
+     })
++    const rawOpts = (ctx as { options?: Record<string, unknown> } | undefined)?.options
++    this.idleTimeoutMs = resolveIdleTimeoutMs(rawOpts?.idleTimeoutMs)
++    this.promptTimeoutMs = resolvePromptTimeoutMs(rawOpts?.promptTimeoutMs)
+   }
+ 
+   async start(): Promise<void> {
+@@ -515,10 +587,7 @@ export class SessionBridgeManager {
+     if (sharedCatalog && sharedCatalog.length > 0) {
+       const prevSig = catalogSignature(this.catalog)
+       this.catalog = sharedCatalog
+-      return {
+-        stale: Date.now() - sharedCatalogUpdatedAt > MODEL_CATALOG_TTL_MS,
+-        changed: prevSig !== catalogSignature(sharedCatalog),
+-      }
++      return { stale: false, changed: prevSig !== catalogSignature(sharedCatalog) }
+     }
+ 
+     try {
+@@ -527,18 +596,17 @@ export class SessionBridgeManager {
+       )) as { readonly updatedAt?: unknown; readonly models?: unknown } | undefined
+       if (raw && typeof raw === "object" && isValidCatalog(raw.models)) {
+         const normalized = normalizeCatalog(raw.models)
+-        const updatedAt = typeof raw.updatedAt === "number" ? raw.updatedAt : 0
+         const prevSig = catalogSignature(this.catalog)
+         sharedCatalog = normalized
+-        sharedCatalogUpdatedAt = updatedAt
+         this.catalog = normalized
+-        return {
+-          stale: Date.now() - updatedAt > MODEL_CATALOG_TTL_MS,
+-          changed: prevSig !== catalogSignature(normalized),
+-        }
++        return { stale: false, changed: prevSig !== catalogSignature(normalized) }
+       }
+     } catch {}
+ 
++    // No persisted catalog yet: keep the built-in FALLBACK_MODELS usable
++    // immediately without populating sharedCatalog. Startup no longer spawns
++    // background discovery; a real session/new refreshes the live catalog, and
++    // reloadModels (Models button / /agy-reload) forces a full discovery.
+     return { stale: true, changed: false }
+   }
+ 
+@@ -560,12 +628,7 @@ export class SessionBridgeManager {
+   async refreshModels(options?: {
+     readonly force?: boolean
+   }): Promise<{ readonly models: readonly AcpDiscoveredModel[]; readonly changed: boolean }> {
+-    if (
+-      !options?.force &&
+-      sharedCatalog &&
+-      sharedCatalog.length > 0 &&
+-      Date.now() - sharedCatalogUpdatedAt <= MODEL_CATALOG_TTL_MS
+-    ) {
++    if (!options?.force && sharedCatalog && sharedCatalog.length > 0) {
+       const changed = catalogSignature(this.catalog) !== catalogSignature(sharedCatalog)
+       this.catalog = sharedCatalog
+       return { models: this.catalog, changed }
+@@ -578,7 +641,6 @@ export class SessionBridgeManager {
+         if (normalized.length > 0) {
+           const updatedAt = Date.now()
+           sharedCatalog = normalized
+-          sharedCatalogUpdatedAt = updatedAt
+           await this.persistCatalog(normalized, updatedAt)
+         }
+         return normalized
+@@ -703,7 +765,7 @@ export class SessionBridgeManager {
+         sessionID,
+         cwd: this.defaultCwd,
+         mode: "auto",
+-        codeModeEnabled: true,
++        codeModeEnabled: this.defaultCodeModeEnabled,
+         lastError: null,
+         startGeneration: 0,
+       }
+@@ -712,50 +774,70 @@ export class SessionBridgeManager {
+     return s
+   }
+ 
+-  updateContextSnapshot(
+-    sessionID: string,
+-    input: {
+-      readonly systemText: string
+-      readonly agent: string
+-      readonly tools: Record<string, { readonly description: string; readonly input: any }>
+-    },
+-  ): void {
+-    const s = this.getOrCreateSession(sessionID)
+-    // Fingerprint keys AND descriptions AND schemas: a same-keyed tool whose
+-    // description or input schema changed must rebuild the descriptors.
+-    const toolSignature = Object.entries(input.tools)
+-      .map(([name, info]) => {
+-        let schema: string
+-        try {
+-          const stringified = JSON.stringify(info.input ?? null)
+-          schema = typeof stringified === "string" ? stringified : String(typeof info.input)
+-        } catch {
+-          schema = String(typeof info.input)
+-        }
+-        return `${name}\0${info.description ?? ""}\0${schema}`
+-      })
+-      .sort()
+-      .join("\0")
+-    const prev = s.contextSnapshot
+-    if (
+-      prev &&
+-      prev.systemText === input.systemText &&
+-      prev.agent === input.agent &&
+-      prev.toolSignature === toolSignature
+-    ) {
+-      return
++  private clearIdleTimer(s: BridgeSession): void {
++    if (s.idleTimer) {
++      clearTimeout(s.idleTimer)
++      s.idleTimer = undefined
+     }
+-    const { mcpDescriptors, mcpSafeToOriginal } = s.codeModeEnabled
+-      ? buildDescriptors(input.tools, false)
+-      : { mcpDescriptors: [], mcpSafeToOriginal: new Map<string, string>() }
+-    s.contextSnapshot = {
+-      systemText: input.systemText,
+-      agent: input.agent,
+-      toolSignature,
+-      tools: input.tools,
+-      mcpDescriptors,
+-      mcpSafeToOriginal,
++  }
++
++  private isIdleForReap(s: BridgeSession, proc: AcpProcess): boolean {
++    return (
++      !this.disposed &&
++      s.proc === proc &&
++      !proc.isClosed &&
++      !s.activeTurn &&
++      !s.startLock &&
++      !s.resetLock &&
++      (s.foregroundCount ?? 0) === 0 &&
++      (s.primaryPending ?? 0) === 0 &&
++      (s.modeSetPending ?? 0) === 0 &&
++      !proc.hasPendingServerRequests
++    )
++  }
++
++  private scheduleIdleReap(s: BridgeSession): void {
++    this.clearIdleTimer(s)
++    const proc = s.proc
++    if (!proc || proc.isClosed || this.disposed) return
++    if (!this.isIdleForReap(s, proc) && !proc.hasPendingServerRequests) return
++    const timer = setTimeout(() => {
++      if (s.idleTimer === timer) s.idleTimer = undefined
++      if (this.disposed || s.proc !== proc || proc.isClosed) return
++      if (proc.hasPendingServerRequests) {
++        this.scheduleIdleReap(s)
++        return
++      }
++      if (!this.isIdleForReap(s, proc)) return
++      void this.reapIdleChild(s, proc)
++    }, this.idleTimeoutMs)
++    timer.unref?.()
++    s.idleTimer = timer
++  }
++
++  private async reapIdleChild(s: BridgeSession, proc: AcpProcess): Promise<void> {
++    if (!this.isIdleForReap(s, proc)) return
++    // Stop the idle child without calling session/close or clearing stored session ID so the next turn resumes.
++    this.clearIdleTimer(s)
++    this.untrackWarmedIdle(s.sessionID)
++    this.intentionallyDisposed.add(proc)
++    this.activeProcs.delete(proc)
++    if (s.proc === proc) {
++      s.proc = undefined
++      s.acpSessionId = undefined
++      s.acpToolsSignature = undefined
++      s.lastModelId = undefined
++      s.lastModeApplied = undefined
+     }
++    try {
++      await proc.dispose()
++    } catch {}
++    if (!this.disposed) this.notifyChanged(s.sessionID)
++  }
++
++  updateContextSnapshot(sessionID: string, input: ToolContext): void {
++    const s = this.getOrCreateSession(sessionID)
++    s.contextSnapshot = snapshotFor(s, input, this.shell)
+   }
+ 
+   isCircuitOpen(): boolean {
+@@ -819,7 +901,7 @@ export class SessionBridgeManager {
+         },
+         onPermissionRequest: (params) =>
+           holder.owner
+-            ? this.handlePermissionRequest(holder.owner, params)
++            ? this.handlePermissionRequest(holder.owner, proc, params)
+             : Promise.resolve({ outcome: "cancelled" as const }),
+         onElicitation: (params) =>
+           holder.owner
+@@ -920,7 +1002,7 @@ export class SessionBridgeManager {
+     return {
+       sessionID,
+       mode: s?.mode ?? "auto",
+-      codeModeEnabled: s?.codeModeEnabled ?? true,
++      codeModeEnabled: s?.codeModeEnabled ?? this.defaultCodeModeEnabled,
+       starting: Boolean(s?.startLock),
+       acpSessionId: s?.acpSessionId ?? null,
+       connected: Boolean(s?.proc && !s.proc.isClosed && s.acpSessionId),
+@@ -935,12 +1017,18 @@ export class SessionBridgeManager {
+   async setMode(sessionID: string, mode: AcpMode): Promise<SessionPublicState> {
+     const s = this.getOrCreateSession(sessionID)
+     s.mode = mode
++    if (this.shell.enabled) s.contextSnapshot = refreshDescriptors(s, this.shell)
+     if (s.proc && !s.proc.isClosed && s.acpSessionId) {
++      this.clearIdleTimer(s)
++      s.modeSetPending = (s.modeSetPending ?? 0) + 1
+       try {
+         await s.proc.setMode(s.acpSessionId, mode)
+         s.lastModeApplied = mode
+       } catch (err) {
+         s.lastError = err instanceof Error ? err.message : String(err)
++      } finally {
++        s.modeSetPending = Math.max(0, (s.modeSetPending ?? 1) - 1)
++        this.scheduleIdleReap(s)
+       }
+     }
+     this.notifyChanged(sessionID)
+@@ -950,24 +1038,49 @@ export class SessionBridgeManager {
+   async setCodeMode(sessionID: string, codeModeEnabled: boolean): Promise<SessionPublicState> {
+     const s = this.getOrCreateSession(sessionID)
+     s.codeModeEnabled = codeModeEnabled
+-    if (s.contextSnapshot) {
+-      const { mcpDescriptors, mcpSafeToOriginal } = codeModeEnabled
+-        ? buildDescriptors(s.contextSnapshot.tools, false)
+-        : { mcpDescriptors: [], mcpSafeToOriginal: new Map<string, string>() }
+-      s.contextSnapshot = {
+-        ...s.contextSnapshot,
+-        mcpDescriptors,
+-        mcpSafeToOriginal,
+-      }
+-    }
++    s.contextSnapshot = refreshDescriptors(s, this.shell)
+     // Reset ACP session so agy re-fetches MCP tools/list cleanly on next turn
+     await this.resetSession(sessionID)
+     return this.getState(sessionID)
+   }
+ 
++  private async claimSessionLock(
++    sessionID: string,
++    publishOn?: BridgeSession,
++  ): Promise<(() => void) | undefined> {
++    const first = await acquireConversationLock("session", sessionID, this.flockPath)
++    if (first.kind === "unguarded") {
++      if (publishOn) publishOn.hold = undefined
++      return undefined
++    }
++    if (first.kind !== "held") throw new ConversationLockError(first.kind === "busy")
++    const hold = new LockHold([first.fd])
++    const release = hold.ref()!
++    try {
++      const value = await Effect.runPromise(this.ctx.storage.get(`${STORAGE_KEY_PREFIX}${sessionID}`))
++      if (typeof value === "string" && value.length > 0) {
++        const second = await acquireConversationLock("native", value, this.flockPath)
++        if (second.kind === "busy") throw new ConversationLockError(true)
++        if (second.kind === "unavailable") throw new ConversationLockError(false)
++        if (second.kind === "held") hold.add(second.fd)
++      }
++      if (publishOn) publishOn.hold = hold
++      return release
++    } catch (err) {
++      release()
++      if (err instanceof ConversationLockError) throw err
++      throw new ConversationLockError(false)
++    }
++  }
++
++  private claimReset(s: BridgeSession): Promise<(() => void) | undefined> {
++    return this.claimSessionLock(s.sessionID, s)
++  }
++
+   async resetSession(sessionID: string): Promise<SessionPublicState> {
+     const s = this.sessions.get(sessionID)
+     if (s) {
++      let claim = s.hold?.ref()
+       // Publish a completion barrier BEFORE doing anything async: joiners in
+       // ensureAcpSession (and its stale-start retry) await this lock, so a
+       // replacement session never reads storage or spawns until our cleanup —
+@@ -1000,6 +1113,14 @@ export class SessionBridgeManager {
+             await inFlight
+           } catch {}
+         }
++        claim ??= s.hold?.ref()
++        if (!claim) {
++          try { claim = await this.claimReset(s) } catch (err) {
++            s.lastError = err instanceof ConversationLockError && err.busy ? RESET_BUSY_TEXT : LOCK_UNAVAILABLE_TEXT
++            this.notifyChanged(sessionID)
++            return this.getState(sessionID)
++          }
++        }
+         await this.handleInterrupt(sessionID, "Session reset by user")
+         if (s.proc) {
+           const proc = s.proc
+@@ -1025,6 +1146,7 @@ export class SessionBridgeManager {
+         this.untrackWarmedIdle(sessionID)
+         await this.runStorageRemove(sessionID)
+       } finally {
++        claim?.()
+         if (s.resetLock === resetGate) s.resetLock = undefined
+         releaseReset()
+       }
+@@ -1034,12 +1156,36 @@ export class SessionBridgeManager {
+   }
+ 
+   async deleteSession(sessionID: string): Promise<void> {
+-    await this.resetSession(sessionID)
+-    const s = this.sessions.get(sessionID)
+-    if (s && !s.activeTurn && !s.startLock) {
+-      this.sessions.delete(sessionID)
++    if (this.sessions.has(sessionID)) {
++      await this.resetSession(sessionID)
++      const s = this.sessions.get(sessionID)
++      if (s && !s.activeTurn && !s.startLock) {
++        this.clearIdleTimer(s)
++        this.sessions.delete(sessionID)
++      }
++      this.notifyChanged(sessionID)
++      return
++    }
++    // Cold session (never opened in this process, e.g. deleted after restart):
++    // propagate storage errors so callers can log them instead of silently swallowing.
++    const stored = await Effect.runPromise(
++      this.ctx.storage.get(`${STORAGE_KEY_PREFIX}${sessionID}`),
++    )
++    if (typeof stored === "string" && stored.length > 0) {
++      let firstErr: unknown
++      for (const key of [
++        `${STORAGE_KEY_PREFIX}${sessionID}`,
++        `${PREAMBLE_STORAGE_KEY_PREFIX}${sessionID}`,
++      ]) {
++        try {
++          await Effect.runPromise(this.ctx.storage.remove(key))
++        } catch (err) {
++          firstErr ??= err
++        }
++      }
++      if (firstErr !== undefined) throw firstErr
++      this.notifyChanged(sessionID)
+     }
+-    this.notifyChanged(sessionID)
+   }
+ 
+   /**
+@@ -1053,6 +1199,7 @@ export class SessionBridgeManager {
+   async softResetForHandoff(sessionID: string): Promise<SessionPublicState> {
+     const s = this.sessions.get(sessionID)
+     if (s) {
++      let claim = s.hold?.ref()
+       let releaseReset!: () => void
+       const resetGate = new Promise<void>((r) => {
+         releaseReset = r
+@@ -1073,6 +1220,14 @@ export class SessionBridgeManager {
+             await inFlight
+           } catch {}
+         }
++        claim ??= s.hold?.ref()
++        if (!claim) {
++          try { claim = await this.claimReset(s) } catch (err) {
++            s.lastError = err instanceof ConversationLockError && err.busy ? RESET_BUSY_TEXT : LOCK_UNAVAILABLE_TEXT
++            this.notifyChanged(sessionID)
++            throw err
++          }
++        }
+         await this.handleInterrupt(sessionID, "Session reset for handoff")
+         const settling = s.settlingPrompt
+         if (settling) {
+@@ -1089,14 +1244,12 @@ export class SessionBridgeManager {
+           if (settleTimer) clearTimeout(settleTimer)
+           if (hung) {
+             const wedged = s.proc
+-            if (wedged && !wedged.isClosed) {
++            if (wedged) {
+               this.intentionallyDisposed.add(wedged)
+               this.activeProcs.delete(wedged)
+               try {
+                 await wedged.dispose()
+               } catch {}
+-            } else if (wedged) {
+-              this.activeProcs.delete(wedged)
+             }
+             s.proc = undefined
+             s.acpSessionId = undefined
+@@ -1122,6 +1275,7 @@ export class SessionBridgeManager {
+         this.untrackWarmedIdle(sessionID)
+         await this.runStorageRemove(sessionID)
+       } finally {
++        claim?.()
+         if (s.resetLock === resetGate) s.resetLock = undefined
+         releaseReset!()
+       }
+@@ -1134,6 +1288,7 @@ export class SessionBridgeManager {
+     const s = this.sessions.get(sessionID)
+     if (!s?.activeTurn) return
+     const turn = s.activeTurn
++    this.releaseTurnInactivityPause(turn)
+     if (turn.flushTimer) {
+       clearTimeout(turn.flushTimer)
+       turn.flushTimer = undefined
+@@ -1161,6 +1316,7 @@ export class SessionBridgeManager {
+       }
+     }
+     turn.pendingMcpCalls.clear()
++    this.rememberAbandonedCalls(s, turn)
+     turn.dispatchedCallIds.clear()
+ 
+     if (s.proc && !s.proc.isClosed && s.acpSessionId) {
+@@ -1170,9 +1326,22 @@ export class SessionBridgeManager {
+     }
+     this.finishControllerWithError(turn, new Error(reason))
+     s.activeTurn = undefined
++    this.scheduleIdleReap(s)
+     this.notifyChanged(sessionID)
+   }
+ 
++  private rememberAbandonedCalls(s: BridgeSession, turn: ActiveTurn): void {
++    if (turn.dispatchedCallIds.size === 0) return
++    const ids = (s.abandonedCallIds ??= new Set())
++    for (const id of turn.dispatchedCallIds) {
++      ids.add(id)
++    }
++    for (const oldest of ids) {
++      if (ids.size <= MAX_ABANDONED_CALL_IDS) break
++      ids.delete(oldest)
++    }
++  }
++
+   private finishTurnCleanStop(
+     s: BridgeSession,
+     turn: ActiveTurn,
+@@ -1180,6 +1349,7 @@ export class SessionBridgeManager {
+     rawFinish: string,
+     local = false,
+   ): void {
++    this.releaseTurnInactivityPause(turn)
+     if (turn.flushTimer) {
+       clearTimeout(turn.flushTimer)
+       turn.flushTimer = undefined
+@@ -1203,6 +1373,7 @@ export class SessionBridgeManager {
+       }
+     }
+     turn.pendingMcpCalls.clear()
++    this.rememberAbandonedCalls(s, turn)
+     turn.dispatchedCallIds.clear()
+ 
+     this.closeOpenBlocks(turn)
+@@ -1239,6 +1410,7 @@ export class SessionBridgeManager {
+     if (s.activeTurn === turn) {
+       s.activeTurn = undefined
+     }
++    this.scheduleIdleReap(s)
+   }
+ 
+   async disposeAll(): Promise<void> {
+@@ -1261,6 +1433,7 @@ export class SessionBridgeManager {
+     }
+     const snapshot = [...this.sessions.values()]
+     for (const s of snapshot) {
++      this.clearIdleTimer(s)
+       if (s.activeTurn) {
+         this.finishTurnCleanStop(
+           s,
+@@ -1328,20 +1501,35 @@ export class SessionBridgeManager {
+   }
+ 
+   private async runStorageSet(sessionID: string, acpSessionId: string): Promise<void> {
++    const s = this.sessions.get(sessionID)
++    const claim = s?.hold?.ref()
++    if (s?.hold && !claim) return
+     try {
+       await Effect.runPromise(
+         this.ctx.storage.set(`${STORAGE_KEY_PREFIX}${sessionID}`, acpSessionId),
+       )
+-    } catch {}
++    } catch {} finally { claim?.() }
+   }
+ 
+   private async runStorageRemove(sessionID: string): Promise<void> {
++    const s = this.sessions.get(sessionID)
++    let claim = s?.hold?.ref()
++    if (s?.hold && !claim) {
++      // Hold already closed (e.g. child exited before global-breaker cleanup):
++      // take a short-lived lock so a stale mapping is still cleared unless
++      // another instance has already claimed the conversation.
++      try {
++        claim = await this.claimSessionLock(sessionID)
++      } catch {
++        return
++      }
++    }
+     try {
+       await Effect.runPromise(this.ctx.storage.remove(`${STORAGE_KEY_PREFIX}${sessionID}`))
+     } catch {}
+     try {
+       await Effect.runPromise(this.ctx.storage.remove(`${PREAMBLE_STORAGE_KEY_PREFIX}${sessionID}`))
+-    } catch {}
++    } catch {} finally { claim?.() }
+   }
+ 
+   private async runPreambleDeliveredGet(sessionID: string): Promise<string | undefined> {
+@@ -1420,6 +1608,7 @@ export class SessionBridgeManager {
+                 },
+               ]
+             : []
++          const refreshClaim = s.hold?.ref()
+           try {
+             if (!proc.isClosed && staleId) {
+               await proc.closeSession(staleId).catch(() => {})
+@@ -1437,6 +1626,7 @@ export class SessionBridgeManager {
+               s.lastModeApplied = s.mode
+             }
+             await this.runStorageSet(s.sessionID, s.acpSessionId)
++            if (proc.isClosed) throw new Error("ACP process exited during session refresh")
+             this.notifyChanged(s.sessionID)
+             return { proc, acpSessionId: s.acpSessionId, freshSession: true }
+           } catch {
+@@ -1446,6 +1636,8 @@ export class SessionBridgeManager {
+             s.acpToolsSignature = undefined
+             s.lastModelId = undefined
+             s.lastModeApplied = undefined
++          } finally {
++            refreshClaim?.()
+           }
+         } else {
+           return { proc: s.proc, acpSessionId: s.acpSessionId, freshSession: false }
+@@ -1472,6 +1664,7 @@ export class SessionBridgeManager {
+     // the start closure are invisible to outer control-flow narrowing, which
+     // would otherwise shrink a plain `let` to its `undefined` initializer.
+     const adoption: { winner?: { proc: AcpProcess; acpSessionId: string } } = {}
++    let releaseStart: (() => void) | undefined
+     const startPromise = (async () => {
+       try {
+         const info = await Effect.runPromise(
+@@ -1494,6 +1687,42 @@ export class SessionBridgeManager {
+       if (this.disposed) throw new PluginDisposedError()
+       throwIfStale()
+ 
++      let hold = s.hold
++      releaseStart = hold?.ref()
++      let newHold = false
++      if (!releaseStart) {
++        const result = await acquireConversationLock("session", s.sessionID, this.flockPath)
++        if (result.kind === "busy") throw new ConversationLockError(true)
++        if (result.kind === "unavailable") throw new ConversationLockError(false)
++        if (result.kind === "held") {
++          hold = new LockHold([result.fd])
++          releaseStart = hold.ref()
++          newHold = true
++        } else {
++          hold = undefined
++          s.hold = undefined
++        }
++      }
++      throwIfStale()
++      // disposeAll() does not bump the generation, so recheck it after the lock await:
++      // the start finalizer then releases the hold instead of spawning behind the teardown.
++      if (this.disposed) throw new PluginDisposedError()
++      if (newHold) s.hold = hold
++
++      // isClosed does not mean the child is gone (a stdin EPIPE closes the transport only): dispose
++      // the previous proc first so it neither keeps the lock hold nor writes beside its replacement.
++      const previous = s.proc
++      if (previous?.isClosed) {
++        s.proc = undefined
++        this.intentionallyDisposed.add(previous)
++        this.activeProcs.delete(previous)
++        try {
++          await previous.dispose()
++        } catch {}
++        if (this.disposed) throw new PluginDisposedError()
++        throwIfStale()
++      }
++
+       let disposedByBridge = false
+       // Reuse the session's live proc when it survived a soft handoff reset
+       // (no respawn/re-auth: MCP servers attach per session/new). Otherwise
+@@ -1514,9 +1743,10 @@ export class SessionBridgeManager {
+       } else {
+         proc = this.createProcFn({
+           cwd: s.cwd,
++          lockHold: hold,
+           dangerouslySkipPermissions: false,
+           onUpdate: (_sid, update) => this.handleAcpUpdate(s, update),
+-          onPermissionRequest: (params) => this.handlePermissionRequest(s, params),
++          onPermissionRequest: (params) => this.handlePermissionRequest(s, proc, params),
+           onElicitation: (params) => this.handleElicitation(s, params),
+           onExit: (code, signal, tail) => {
+             this.handleProcExit(s, proc, code, signal, tail, disposedByBridge)
+@@ -1526,6 +1756,9 @@ export class SessionBridgeManager {
+       this.activeProcs.add(proc)
+ 
+       try {
++        if ((claimedSpare || (reusedLiveProc && newHold)) && hold) {
++          proc.attachLockHold(hold)
++        }
+         if (!claimedSpare && !reusedLiveProc) {
+           await proc.initialize()
+           if (this.disposed) throw new PluginDisposedError()
+@@ -1543,6 +1776,22 @@ export class SessionBridgeManager {
+         // Unbounded waits above (initialize/authenticate, possibly gated for a
+         // long time): re-check before touching storage or the ACP session.
+         throwIfStale()
++        let storedId: string | undefined
++        if (hold) {
++          try {
++            const value = await Effect.runPromise(this.ctx.storage.get(`${STORAGE_KEY_PREFIX}${s.sessionID}`))
++            storedId = typeof value === "string" && value.length > 0 ? value : undefined
++          } catch { throw new ConversationLockError(false) }
++          throwIfStale()
++          if (newHold && storedId) {
++            const result = await acquireConversationLock("native", storedId, this.flockPath)
++            if (result.kind === "busy") throw new ConversationLockError(true)
++            if (result.kind === "unavailable") throw new ConversationLockError(false)
++            if (result.kind === "held") hold.add(result.fd, storedId)
++            throwIfStale()
++          }
++        }
++        if (this.disposed) throw new PluginDisposedError()
+         // Code Mode by default: attaches only the single 'oc' Code Mode MCP server.
+         // Pure ACP opt-out uses zero bridged MCPs, 100% native agy acp.
+         const mcpServers = codeModeEnabled
+@@ -1556,7 +1805,7 @@ export class SessionBridgeManager {
+             ]
+           : []
+ 
+-        const storedId = s.acpSessionId ?? (await this.runStorageGet(s.sessionID))
++        if (!hold) storedId = s.acpSessionId ?? (await this.runStorageGet(s.sessionID))
+         if (s.startGeneration !== startGeneration) throw new StaleAcpStartError()
+         if (this.disposed) throw new PluginDisposedError()
+         let res: any
+@@ -1581,6 +1830,15 @@ export class SessionBridgeManager {
+         }
+ 
+         if (this.disposed) throw new PluginDisposedError()
++        if (hold && resumedSessionId && resumedSessionId !== storedId && !hold.ownsNative(resumedSessionId)) {
++          // The agent answered with another native id: take that lock too before anything installs or prompts it.
++          const result = await acquireConversationLock("native", resumedSessionId, this.flockPath)
++          if (result.kind === "busy") throw new ConversationLockError(true)
++          if (result.kind === "unavailable") throw new ConversationLockError(false)
++          if (result.kind === "held") hold.add(result.fd, resumedSessionId)
++          if (this.disposed) throw new PluginDisposedError()
++          throwIfStale()
++        }
+         if (!resumedSessionId) {
+           freshSession = true
+           res = await proc.newSession({
+@@ -1607,6 +1865,10 @@ export class SessionBridgeManager {
+           return
+         }
+         s.proc = proc
++        // A resume of the empty replacement itself may answer with another id: the deferred handoff follows it.
++        if (s.pendingFreshHandoff && resumedSessionId && s.pendingFreshHandoffId === storedId) {
++          s.pendingFreshHandoffId = resumedSessionId
++        }
+         s.acpSessionId = resumedSessionId ?? String(res.sessionId)
+         if (!freshSession && deliveredPreambleId === undefined) {
+           // Pre-upgrade resume: sessions stored before the preamble marker
+@@ -1630,6 +1892,7 @@ export class SessionBridgeManager {
+         // persist immediately so LRU eviction keeps a resumable id.
+         if (freshSession && opts?.markFreshHandoff && storedId) {
+           s.pendingFreshHandoff = true
++          s.pendingFreshHandoffId = s.acpSessionId
+         } else {
+           await this.runStorageSet(s.sessionID, s.acpSessionId)
+         }
+@@ -1640,7 +1903,6 @@ export class SessionBridgeManager {
+             const updatedAt = Date.now()
+             this.catalog = live
+             sharedCatalog = live
+-            sharedCatalogUpdatedAt = updatedAt
+             void this.persistCatalog(live, updatedAt)
+             if (!this.disposed) {
+               this.onCatalogChanged?.()
+@@ -1668,6 +1930,7 @@ export class SessionBridgeManager {
+     })()
+ 
+     s.startLock = startPromise.finally(() => {
++      releaseStart?.()
+       s.startLock = undefined
+     })
+     try {
+@@ -1717,6 +1980,7 @@ export class SessionBridgeManager {
+     ) {
+       return
+     }
++    this.clearIdleTimer(s)
+     s.lastError = `agy acp exited (code=${code}, signal=${signal})${tail ? `: ${tail.split("\n").at(-1)}` : ""}`
+     s.acpSessionId = undefined
+     s.acpToolsSignature = undefined
+@@ -1726,6 +1990,7 @@ export class SessionBridgeManager {
+     s.pendingFreshHandoff = undefined
+     if (s.activeTurn) {
+       const turn = s.activeTurn
++      this.releaseTurnInactivityPause(turn)
+       if (turn.flushTimer) {
+         clearTimeout(turn.flushTimer)
+         turn.flushTimer = undefined
+@@ -1750,6 +2015,7 @@ export class SessionBridgeManager {
+         }
+       }
+       turn.pendingMcpCalls.clear()
++      this.rememberAbandonedCalls(s, turn)
+       turn.dispatchedCallIds.clear()
+       turn.bufferedParts.length = 0
+       s.activeTurn = undefined
+@@ -1760,65 +2026,58 @@ export class SessionBridgeManager {
+ 
+   private async handlePermissionRequest(
+     s: BridgeSession,
++    proc: AcpProcess,
+     params: AcpPermissionRequestParams,
+   ): Promise<AcpPermissionOutcome> {
+-    const opts = params.options ?? []
+-    const allowOpt =
+-      opts.find(
++    const cancelled: AcpPermissionOutcome = { outcome: "cancelled" }
++    const isRecord = Boolean(params && typeof params === "object" && !Array.isArray(params))
++    const options = isRecord ? params.options : undefined
++    const toolCall = isRecord ? params.toolCall : undefined
++    const wellFormed =
++      Boolean(toolCall) &&
++      typeof toolCall === "object" &&
++      !Array.isArray(toolCall) &&
++      typeof toolCall!.toolCallId === "string" &&
++      toolCall!.toolCallId.length > 0 &&
++      Array.isArray(options) &&
++      options.length > 0 &&
++      options.every(
+         (o) =>
+-          o.kind === "allow_once" ||
+-          o.kind === "allow_always" ||
+-          o.optionId.includes("allow"),
+-      ) ?? opts[0]
+-    const denyOpt = opts.find(
+-      (o) => o.kind === "reject_once" || o.kind === "reject_always" || o.optionId.includes("deny"),
+-    )
++          Boolean(o) &&
++          typeof o === "object" &&
++          !Array.isArray(o) &&
++          typeof o.optionId === "string" &&
++          o.optionId.length > 0,
++      ) &&
++      new Set(options.map((o) => o.optionId)).size === options.length // ambiguous ids cannot be answered safely
+ 
+-    const toolName = String(params.toolCall?.name ?? params.toolCall?.kind ?? "unknown")
+-    // Always allow the internal MCP relay inside ACP: OpenCode itself enforces real permissions when running the tool!
+-    if (toolName.startsWith("mcp_oc_")) {
+-      return allowOpt
+-        ? { outcome: "selected", optionId: allowOpt.optionId }
+-        : { outcome: "cancelled" }
++    const turn = s.activeTurn
++    if (
++      this.disposed ||
++      !wellFormed ||
++      typeof params.sessionId !== "string" ||
++      params.sessionId !== s.acpSessionId ||
++      s.proc !== proc ||
++      !turn ||
++      turn.promptSettled
++    ) {
++      return cancelled
+     }
+ 
+-    if (s.mode === "auto") {
+-      return allowOpt
+-        ? { outcome: "selected", optionId: allowOpt.optionId }
+-        : { outcome: "cancelled" }
+-    }
++    const outcome = await bridgeHandlePermissionRequest(this.ctx.permission, this.shell, s, params)
+ 
+-    const title = String(params.toolCall?.title ?? toolName)
+-    const resources: string[] = []
+-    if (Array.isArray(params.toolCall?.locations)) {
+-      for (const loc of params.toolCall.locations) {
+-        if (loc?.path) resources.push(loc.path)
+-      }
++    // The user may have answered after the turn, child, or session ended.
++    if (
++      this.disposed ||
++      s.proc !== proc ||
++      s.acpSessionId !== params.sessionId ||
++      s.activeTurn !== turn ||
++      turn.promptSettled
++    ) {
++      return cancelled
+     }
+-    if (resources.length === 0) resources.push(title)
+ 
+-    try {
+-      await Effect.runPromise(
+-        this.ctx.permission.assert({
+-          sessionID: s.sessionID as any,
+-          agent: (s.contextSnapshot?.agent ?? "build") as any,
+-          action: `antigravity.${params.toolCall?.kind ?? toolName}`,
+-          resources,
+-          metadata: {
+-            tool: toolName,
+-            title,
+-            rawInput: params.toolCall?.rawInput,
+-          },
+-        }),
+-      )
+-      return allowOpt
+-        ? { outcome: "selected", optionId: allowOpt.optionId }
+-        : { outcome: "cancelled" }
+-    } catch {
+-      return denyOpt
+-        ? { outcome: "selected", optionId: denyOpt.optionId }
+-        : { outcome: "cancelled" }
+-    }
++    return outcome
+   }
+ 
+   private async handleElicitation(
+@@ -1948,6 +2207,9 @@ export class SessionBridgeManager {
+     }
+ 
+     const openCodeToolName = s.contextSnapshot?.mcpSafeToOriginal.get(mcpToolName) ?? mcpToolName
++    if (openCodeToolName === "shell" && !this.shell.canRelay(s)) {
++      return { content: [{ type: "text", text: "OpenCode shell is unavailable in this session." }], isError: true }
++    }
+     const toolCallId = `oc_relay_${++turn.partSeq}_${Math.random().toString(36).slice(2, 8)}`
+ 
+     return new Promise<McpCallToolResult>((resolve) => {
+@@ -2042,6 +2304,10 @@ export class SessionBridgeManager {
+       })
+     }
+ 
++    if (turn.dispatchedCallIds.size > 0 && !turn.inactivityResume) {
++      turn.inactivityResume = s.proc?.suspendInactivity?.()
++    }
++
+     const finishReason: LanguageModelV3FinishReason = {
+       unified: "tool-calls",
+       raw: "tool_calls",
+@@ -2058,6 +2324,13 @@ export class SessionBridgeManager {
+     } catch {}
+   }
+ 
++  private releaseTurnInactivityPause(turn: ActiveTurn): void {
++    const resume = turn.inactivityResume
++    if (!resume) return
++    turn.inactivityResume = undefined
++    resume()
++  }
++
+   private detachController(turn: ActiveTurn): ReadableStreamDefaultController<LanguageModelV3StreamPart> | undefined {
+     const ctrl = turn.controller
+     turn.controller = undefined
+@@ -2180,7 +2453,7 @@ export class SessionBridgeManager {
+     }
+ 
+     if (kind === "usage_update") {
+-      if (typeof update.used === "number" && Number.isFinite(update.used) && update.used >= 0) {
++      if (typeof update.used === "number" && Number.isFinite(update.used) && update.used > 0) {
+         s.lastContextUsed = update.used
+       }
+       return
+@@ -2221,9 +2494,10 @@ export class SessionBridgeManager {
+       const text = (update.content as any)?.text
+       if (typeof text !== "string" || text.length === 0) return
+ 
+-      if (API_ERROR_ABORT_PATTERN.test(text)) {
++      if (STREAMED_API_ERROR_PATTERN.test(text)) {
+         turn.abortedOnApiError = true
+-        if (isGlobalBreakerError(text)) {
++        const bannerLine = text.trimStart().split(/\r?\n/, 1)[0] ?? text
++        if (isGlobalBreakerError(bannerLine)) {
+           // Fatal/auth-level: trip the global breaker and tear the session down.
+           const rec = this.tripCircuitBreaker(text, "global")
+           s.lastError = rec.reason
+@@ -2239,10 +2513,9 @@ export class SessionBridgeManager {
+           if (proc) {
+             this.intentionallyDisposed.add(proc)
+             this.activeProcs.delete(proc)
+-            if (!proc.isClosed) {
+-              if (sid) proc.notifyCancel(sid)
+-              proc.killImmediate()
+-            }
++            if (!proc.isClosed && sid) proc.notifyCancel(sid)
++            // Also when only the transport closed: the child may still run and hold the lock.
++            proc.killImmediate()
+           }
+ 
+           this.finishTurnCleanStop(
+@@ -2308,7 +2581,7 @@ export class SessionBridgeManager {
+       if (displayName === undefined) {
+         const name = String(update.name ?? update.kind ?? "tool")
+         // Relayed MCP calls already have their own OpenCode tool parts.
+-        if (name.startsWith("mcp_oc_")) {
++        if (name.startsWith("mcp_oc_") || (s.codeModeEnabled && isOpenCodeRelayTool(name, update.rawInput ?? update.args))) {
+           turn.relayedUpdateIds.add(callId)
+           return
+         }
+@@ -2407,6 +2680,7 @@ export class SessionBridgeManager {
+   }
+ 
+   private finalizeTurnStop(s: BridgeSession, turn: ActiveTurn): void {
++    this.releaseTurnInactivityPause(turn)
+     if (turn.flushTimer) {
+       clearTimeout(turn.flushTimer)
+       turn.flushTimer = undefined
+@@ -2430,6 +2704,7 @@ export class SessionBridgeManager {
+       }
+     }
+     turn.pendingMcpCalls.clear()
++    this.rememberAbandonedCalls(s, turn)
+     turn.dispatchedCallIds.clear()
+ 
+     this.closeOpenBlocks(turn)
+@@ -2453,6 +2728,7 @@ export class SessionBridgeManager {
+     if (s.activeTurn === turn) {
+       s.activeTurn = undefined
+     }
++    this.scheduleIdleReap(s)
+     this.notifyChanged(s.sessionID)
+   }
+ 
+@@ -2541,8 +2817,35 @@ export class SessionBridgeManager {
+         const hdrs = options.headers ?? {}
+         const sessionID = String(hdrs["x-opencode-session-id"] ?? "__default__")
+         const variant = String(hdrs["x-opencode-variant"] ?? "") || undefined
++        const reqKind = String(hdrs["x-opencode-request-kind"] ?? "primary")
+         const s = bridge.getOrCreateSession(sessionID)
+ 
++        // Auxiliary requests (generate, compaction, title) must never interrupt or take over an active turn.
++        // Checked at entry, after cooldown/settling waits, after model-target setup, and synchronously
++        // right before publishing s.activeTurn.
++        const assertAuxiliaryIdle = () => {
++          if (
++            reqKind !== "primary" &&
++            (s.activeTurn || s.startLock || (s.primaryPending ?? 0) > 0)
++          ) {
++            throw new Error(
++              `Cannot run Antigravity ACP "${reqKind}" request while an active turn is in progress. Wait for the turn to finish or configure a non-ACP model.`,
++            )
++          }
++        }
++        assertAuxiliaryIdle()
++
++        // A late tool-result continuation from a turn that already ended must not spawn or prompt agy.
++        if (
++          reqKind === "primary" &&
++          s.abandonedCallIds &&
++          isAbandonedContinuation(options.prompt, s.abandonedCallIds)
++        ) {
++          return {
++            stream: bridge.createImmediateTextStream(ABANDONED_CALL_TEXT, "dead_turn_continuation"),
++          }
++        }
++
+         // Check if this is an OpenCode tool-result continuation step for an active ACP turn
+         const existingTurn = s.activeTurn
+         if (existingTurn && existingTurn.dispatchedCallIds.size > 0) {
+@@ -2583,6 +2886,8 @@ export class SessionBridgeManager {
+                   pending.abortCleanup = undefined
+                 }
+               }
++              bridge.releaseTurnInactivityPause(existingTurn)
++              s.proc?.touchActivity?.()
+ 
+               if (existingTurn.promptSettled) {
+                 if (existingTurn.promptError) {
+@@ -2597,42 +2902,55 @@ export class SessionBridgeManager {
+             })
+             return { stream }
+           }
+-
+-          // Mismatched turn (user interrupted & sent new prompt): tear down stale activeTurn
+-          await bridge.handleInterrupt(sessionID, "Superseded by new prompt")
+-        } else if (existingTurn) {
+-          await bridge.handleInterrupt(sessionID, "Superseded by new prompt")
+         }
+ 
+-        if (isSyntheticRestartAfterError(options.prompt)) {
+-          return {
+-            stream: bridge.createImmediateTextStream(
+-              "Skipped auto-resume after server restart because the previous Antigravity turn halted on an API error. Send a new message when ready.",
+-              "restart_skipped",
+-            ),
++        // Reserve primaryPending BEFORE awaiting handleInterrupt so an auxiliary request cannot slip in while
++        // the superseded turn is tearing down.
++        if (reqKind === "primary") s.primaryPending = (s.primaryPending ?? 0) + 1
++        try {
++          if (existingTurn) {
++            await bridge.handleInterrupt(sessionID, "Superseded by new prompt")
+           }
+-        }
+ 
+-        await bridge.loadPersistedCooldown()
++          // Fresh user input: abandoned calls from prior turns are now ordinary history.
++          if (
++            reqKind === "primary" &&
++            options.prompt.findLast((m) => m.role !== "system")?.role === "user"
++          ) {
++            s.abandonedCallIds = undefined
++          }
+ 
+-        // Per-pool breaker: the global cooldown blocks everything, otherwise
+-        // only the current turn's quota pool is gated — switching pools works
+-        // with zero lockout.
+-        const activeCooldown = bridge.cooldownForModel(modelID)
+-        if (activeCooldown) {
+-          const secs = Math.ceil((activeCooldown.until - Date.now()) / 1000)
+-          return {
+-            stream: bridge.createImmediateTextStream(
+-              `Antigravity ACP cooldown active (${secs}s remaining) after upstream API error (${activeCooldown.reason}) to protect your account from retry loops.`,
+-              "circuit_open",
+-            ),
++          if (isSyntheticRestartAfterError(options.prompt)) {
++            return {
++              stream: bridge.createImmediateTextStream(
++                "Skipped auto-resume after server restart because the previous Antigravity turn halted on an API error. Send a new message when ready.",
++                "restart_skipped",
++              ),
++            }
++          }
++
++          await bridge.loadPersistedCooldown()
++          assertAuxiliaryIdle()
++
++          // Per-pool breaker: the global cooldown blocks everything, otherwise
++          // only the current turn's quota pool is gated — switching pools works
++          // with zero lockout.
++          const activeCooldown = bridge.cooldownForModel(modelID)
++          if (activeCooldown) {
++            const secs = Math.ceil((activeCooldown.until - Date.now()) / 1000)
++            return {
++              stream: bridge.createImmediateTextStream(
++                `Antigravity ACP cooldown active (${secs}s remaining) after upstream API error (${activeCooldown.reason}) to protect your account from retry loops.`,
++                "circuit_open",
++              ),
++            }
+           }
+-        }
+ 
+-        // A real turn is starting on this session: it is no longer an idle
+-        // warmed session, so drop it from the LRU pool (eviction only bounds
+-        // sessions that never ran a turn).
+-        bridge.untrackWarmedIdle(sessionID)
++          // A real turn is starting on this session: it is no longer an idle
++          // warmed session, so drop it from the LRU pool (eviction only bounds
++          // sessions that never ran a turn).
++          bridge.untrackWarmedIdle(sessionID)
++          bridge.clearIdleTimer(s)
+ 
+         // Foreground reservation: protects `s.proc` from idle-LRU eviction
+         // while ensureAcpSession / setModel await. Released once s.activeTurn
+@@ -2699,6 +3017,7 @@ export class SessionBridgeManager {
+         // The settling prompt may have tripped a pool breaker while we waited:
+         // recheck AFTER the barrier (and before ensureAcpSession) so the
+         // follow-up is blocked for that pool while unrelated pools proceed.
++        assertAuxiliaryIdle()
+         {
+           const postSettleCooldown = bridge.cooldownForModel(modelID)
+           if (postSettleCooldown) {
+@@ -2718,8 +3037,11 @@ export class SessionBridgeManager {
+         // session on the SAME live proc (no respawn/re-auth) and sends a
+         // plain-text-only handoff (no tool/reasoning replay).
+         const needsHandoff = hasUnseenNonAcpAssistantHistory(options.prompt)
+-        if (needsHandoff) {
+-          await bridge.softResetForHandoff(sessionID)
++        const lockFailure = (err: ConversationLockError) => {
++          const text = err.busy ? BUSY_TEXT : LOCK_UNAVAILABLE_TEXT
++          s.lastError = text
++          bridge.notifyChanged(sessionID)
++          return { stream: bridge.createImmediateTextStream(text, err.busy ? "agy_session_busy" : "agy_lock_unavailable") }
+         }
+ 
+         // A failed resume ends the turn with a status message: a rejected stream would be retried by OpenCode Core.
+@@ -2733,8 +3055,10 @@ export class SessionBridgeManager {
+ 
+         let ensured: { proc: AcpProcess; acpSessionId: string; freshSession: boolean }
+         try {
++          if (needsHandoff) await bridge.softResetForHandoff(sessionID)
+           ensured = await bridge.ensureAcpSession(s)
+         } catch (err) {
++          if (err instanceof ConversationLockError) return lockFailure(err)
+           if (err instanceof PluginDisposedError || bridge.disposed) {
+             return {
+               stream: bridge.createImmediateTextStream(
+@@ -2756,7 +3080,10 @@ export class SessionBridgeManager {
+           throw err
+         }
+         let { proc, acpSessionId, freshSession } = ensured
+-        if (freshSession) s.pendingFreshHandoff = true
++        if (freshSession) {
++          s.pendingFreshHandoff = true
++          s.pendingFreshHandoffId = acpSessionId
++        }
+         let ensuredGeneration = s.startGeneration
+ 
+         // Apply model + thinking level target
+@@ -2778,6 +3105,7 @@ export class SessionBridgeManager {
+           }
+         }
+         await applyModelTarget()
++        assertAuxiliaryIdle()
+ 
+         // A resetSession landing during setModel disposes `proc` and clears the
+         // session: revalidate BEFORE installing s.activeTurn or calling
+@@ -2795,6 +3123,7 @@ export class SessionBridgeManager {
+           try {
+             retry = await bridge.ensureAcpSession(s)
+           } catch (err) {
++            if (err instanceof ConversationLockError) return lockFailure(err)
+             const failed = resumeFailedResponse(err)
+             if (failed) return failed
+             throw err
+@@ -2802,7 +3131,10 @@ export class SessionBridgeManager {
+           proc = retry.proc
+           acpSessionId = retry.acpSessionId
+           freshSession = freshSession || retry.freshSession
+-          if (retry.freshSession) s.pendingFreshHandoff = true
++          if (retry.freshSession) {
++            s.pendingFreshHandoff = true
++            s.pendingFreshHandoffId = acpSessionId
++          }
+           ensuredGeneration = s.startGeneration
+           await applyModelTarget()
+           if (isStaleInstall()) {
+@@ -2820,7 +3152,9 @@ export class SessionBridgeManager {
+         // pendingFreshHandoff covers the warm path: the fresh install happened
+         // in an earlier call, so this turn consumes the flag to restore history.
+         const nonSystemTurnCount = options.prompt.filter((m) => m.role !== "system").length
+-        const hadPendingFresh = s.pendingFreshHandoff === true
++        // Bound to its native id: after eviction the guarded start may resume the
++        // old populated id instead of the empty replacement, which needs no handoff.
++        const hadPendingFresh = s.pendingFreshHandoff === true && s.pendingFreshHandoffId === acpSessionId
+         // A cancelled setup can leave a fresh session installed without its
+         // first prompt. On retry pendingFreshHandoff still triggers the handoff.
+         const hadFreshStart = freshSession || hadPendingFresh
+@@ -2830,6 +3164,8 @@ export class SessionBridgeManager {
+           await bridge.runStorageSet(sessionID, acpSessionId)
+         }
+         options.abortSignal?.throwIfAborted()
++        // Final synchronous check with no await before s.activeTurn = turn.
++        assertAuxiliaryIdle()
+         const promptBlocks =
+           needsHandoff || (hadFreshStart && nonSystemTurnCount > 1)
+             ? buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: 16_000 })
+@@ -2859,8 +3195,12 @@ export class SessionBridgeManager {
+             s.pendingPreambleSessionId = undefined
+             const preamble = bridge.readPreamble(s.sessionID, s.cwd)
+             if (preamble !== undefined) promptBlocks.unshift({ type: "text", text: preamble })
++            const shellHint = bridge.shell.preamble(s)
++            if (shellHint) promptBlocks.unshift({ type: "text", text: shellHint })
+           }
+-          const pending = proc.prompt(acpSessionId, promptBlocks)
++          const pending = proc.prompt(acpSessionId, promptBlocks, {
++            timeoutMs: bridge.promptTimeoutMs,
++          })
+           // Track the in-flight prompt so a follow-up turn waits for a
+           // cancelled prompt to settle server-side before sending a new one
+           // on the same live proc. Never rejects; clears itself on settle.
+@@ -2884,6 +3224,7 @@ export class SessionBridgeManager {
+               turn.promptSettled = true
+               turn.promptResult = res
+               s.lastError = null
++              bridge.releaseTurnInactivityPause(turn)
+               if (turn.flushTimer) {
+                 clearTimeout(turn.flushTimer)
+                 turn.flushTimer = undefined
+@@ -2917,6 +3258,29 @@ export class SessionBridgeManager {
+               const error = err instanceof Error ? err : new Error(String(err))
+               turn.promptError = error
+ 
++              if (error instanceof AcpTimeoutError) {
++                s.lastError = error.message
++                bridge.intentionallyDisposed.add(proc)
++                bridge.activeProcs.delete(proc)
++                if (s.proc === proc) {
++                  s.proc = undefined
++                  s.acpSessionId = undefined
++                }
++                s.lastModelId = undefined
++                s.lastModeApplied = undefined
++                s.settlingPrompt = undefined
++                proc.killImmediate()
++                bridge.finishTurnCleanStop(
++                  s,
++                  turn,
++                  `Antigravity ACP stopped this turn because the local agy process stopped responding (${error.message}). Send a new message to continue.`,
++                  "agy_prompt_timeout",
++                  true,
++                )
++                bridge.notifyChanged(sessionID)
++                return
++              }
++
+               if (API_ERROR_ABORT_PATTERN.test(error.message)) {
+                 turn.abortedOnApiError = true
+                 if (isGlobalBreakerError(error.message)) {
+@@ -2963,6 +3327,7 @@ export class SessionBridgeManager {
+                 return
+               }
+ 
++              bridge.releaseTurnInactivityPause(turn)
+               if (turn.flushTimer) {
+                 clearTimeout(turn.flushTimer)
+                 turn.flushTimer = undefined
+@@ -2983,11 +3348,13 @@ export class SessionBridgeManager {
+                 }
+               }
+               turn.pendingMcpCalls.clear()
++              bridge.rememberAbandonedCalls(s, turn)
+               turn.dispatchedCallIds.clear()
+ 
+               s.lastError = error.message
+               bridge.finishControllerWithError(turn, error)
+               if (s.activeTurn === turn) s.activeTurn = undefined
++              bridge.scheduleIdleReap(s)
+               bridge.notifyChanged(sessionID)
+             })
+         })
+@@ -2996,6 +3363,12 @@ export class SessionBridgeManager {
+         } finally {
+           s.foregroundCount = Math.max(0, (s.foregroundCount ?? 1) - 1)
+         }
++        } finally {
++          if (reqKind === "primary") {
++            s.primaryPending = Math.max(0, (s.primaryPending ?? 1) - 1)
++            if (!s.activeTurn && s.primaryPending === 0) bridge.scheduleIdleReap(s)
++          }
++        }
+       },
+     }
+   }
+diff --git a/src/shell-bridge.ts b/src/shell-bridge.ts
+new file mode 100644
+index 0000000..b985504
+--- /dev/null
++++ b/src/shell-bridge.ts
+@@ -0,0 +1,54 @@
++import type { AcpPermissionOption } from "./acp-client.js"
++
++export const SHELL_DESCRIPTION =
++  "Run a command in OpenCode. Use for commands the user wants to monitor in the Shell tab or move to the background with Ctrl+B."
++
++const SHELL_PREAMBLE =
++  "Use the oc/shell MCP tool for terminal commands instead of run_command so the user can monitor them in OpenCode and press Ctrl+B. " +
++  "Run in the foreground unless the user requests background execution. If denied or unavailable, stop and report it without retrying through another tool."
++
++interface ShellSession {
++  readonly codeModeEnabled: boolean
++  readonly mode: string
++  readonly contextSnapshot?: {
++    readonly agent: string
++    readonly mcpSafeToOriginal: ReadonlyMap<string, string>
++  }
++}
++
++// agy can report a lazy MCP call before the HTTP request reaches the relay.
++// Registering it as a native tool would block the very call it is waiting for.
++export function isShellRelay(name: string, input: unknown): boolean {
++  if (name === "mcp_oc_shell") return true
++  if (name !== "call_mcp_tool" || !input || typeof input !== "object") return false
++  return "ServerName" in input && input.ServerName === "oc" && "ToolName" in input && input.ToolName === "shell"
++}
++
++export class ShellBridge {
++  readonly enabled: boolean
++
++  constructor(bridgeNativeTools: unknown = ["shell"]) {
++    this.enabled = Array.isArray(bridgeNativeTools) && bridgeNativeTools.includes("shell")
++  }
++
++  canAdvertise(session: ShellSession, agent: string): boolean {
++    return this.enabled && session.codeModeEnabled && session.mode !== "plan" && agent !== "plan"
++  }
++
++  // tools/list is advisory. Recheck the live catalog at approval and dispatch.
++  canRelay(session: ShellSession): boolean {
++    const snapshot = session.contextSnapshot
++    return snapshot?.mcpSafeToOriginal.get("shell") === "shell" && this.canAdvertise(session, snapshot.agent)
++  }
++
++  permissionOptions(session: ShellSession, options: readonly AcpPermissionOption[]) {
++    if (!this.canRelay(session)) return
++    const allowOpt = options.find((o) => o.kind === "allow_once")
++    if (!allowOpt) return
++    return { allowOpt, denyOpt: options.find((o) => o.kind === "reject_once") }
++  }
++
++  preamble(session: ShellSession): string | undefined {
++    if (this.canRelay(session) && process.env.ANTIGRAVITY_ACP_PREAMBLE !== "off") return SHELL_PREAMBLE
++  }
++}
+diff --git a/src/title.ts b/src/title.ts
+new file mode 100644
+index 0000000..13a5621
+--- /dev/null
++++ b/src/title.ts
+@@ -0,0 +1,39 @@
++const OPENCODE_FIRST_MESSAGE_RE =
++  /^\s*(?:Here is the first message of the conversation:\s*)?<message>([\s\S]*)<\/message>(?:\s*Reply with only the title\.?)?\s*$/i
++
++const OPENCODE_RETITLE_RE =
++  /^\s*(?:(?:Here is the conversation so far:\s*)?<conversation>[\s\S]*<\/conversation>|(?:Here is the first message of the conversation:\s*)?<message>[\s\S]*<\/message>)\s*Current title:/i
++
++/**
++ * Derives a short local title from OpenCode's `title` hook messages without
++ * spending an ACP turn. Unwraps OpenCode's `<message>...</message>` prompt
++ * wrapper and returns `""` for re-title prompts so OpenCode skips the model
++ * call without overwriting the existing title.
++ */
++export function summarizeTitleFromMessages(messages: readonly any[]): string | undefined {
++  let hasNonTextUserPart = false
++  let hadEmptyWrappedMessage = false
++  for (const msg of messages) {
++    if (msg?.role !== "user" || !Array.isArray(msg.content)) continue
++    const raw = msg.content
++      .filter((p: any) => p?.type === "text" && typeof p.text === "string")
++      .map((p: any) => p.text)
++      .join(" ")
++    if (msg.content.some((p: any) => p?.type !== "text")) hasNonTextUserPart = true
++    if (raw.trim()) {
++      const firstMatch = OPENCODE_FIRST_MESSAGE_RE.exec(raw)
++      if (firstMatch) {
++        const text = firstMatch[1].replace(/\s+/g, " ").trim()
++        if (text) return text.length > 60 ? `${text.slice(0, 57)}...` : text
++        hadEmptyWrappedMessage = true
++        continue
++      }
++      if (OPENCODE_RETITLE_RE.test(raw)) return ""
++      const text = raw.replace(/\s+/g, " ").trim()
++      if (text) return text.length > 60 ? `${text.slice(0, 57)}...` : text
++    }
++  }
++  // An image- or file-only first message still gets a local title instead of an ACP turn.
++  if (hasNonTextUserPart) return "Attachment"
++  return hadEmptyWrappedMessage ? "" : undefined
++}
+diff --git a/src/tool-catalog.ts b/src/tool-catalog.ts
+new file mode 100644
+index 0000000..4ef4a0f
+--- /dev/null
++++ b/src/tool-catalog.ts
+@@ -0,0 +1,120 @@
++import { ACP_PROVIDER_ID } from "./history-sanitizer.js"
++import type { McpToolDescriptor } from "./mcp-relay.js"
++import { SHELL_DESCRIPTION, type ShellBridge } from "./shell-bridge.js"
++
++export const OPENCODE_QUESTION_TOOL = "question"
++
++const NATIVE_SHADOWED_TOOLS = new Set([
++  "read",
++  "write",
++  "edit",
++  "multiedit",
++  "apply_patch",
++  "bash",
++  "shell",
++  "grep",
++  "glob",
++  "ls",
++  "list",
++  // agy's own ask_question is bridged to this tool, so don't offer it twice.
++  OPENCODE_QUESTION_TOOL,
++])
++
++export interface ToolContext {
++  readonly systemText: string
++  readonly agent: string
++  readonly tools: Record<string, { readonly description: string; readonly input: any }>
++}
++
++export interface SessionContextSnapshot extends ToolContext {
++  readonly toolSignature: string
++  readonly mcpSafeToOriginal: Map<string, string>
++  readonly mcpDescriptors: McpToolDescriptor[]
++}
++
++export interface ToolSession {
++  readonly codeModeEnabled: boolean
++  readonly mode: string
++  readonly contextSnapshot?: SessionContextSnapshot
++}
++
++function sanitizeMcpToolName(name: string, used: Set<string>): string {
++  let base = name.replace(/[^a-zA-Z0-9_-]/g, "_")
++  if (!base) base = "tool"
++  let candidate = base
++  let n = 2
++  while (used.has(candidate)) {
++    candidate = `${base}_${n++}`
++  }
++  used.add(candidate)
++  return candidate
++}
++
++function enrichMcpToolDescription(toolName: string, rawDescription: string): string {
++  if (toolName === "shell") return SHELL_DESCRIPTION
++  const base = rawDescription.trim() || `OpenCode tool: ${toolName}`
++  if (toolName === "subagent") {
++    return `${base}\n\nOpenCode agents include "explore" (read-only search/review), "general", "build", and "plan". Optional \`model\` uses "<provider>/<modelID>" (run \`opencode models\` only if you need to look up an exact model ID).`
++  }
++  if (toolName === "execute") {
++    return `${base}\n\nOpenCode Code Mode JavaScript runtime: call \`await tools.<namespace>.<tool>(...)\` or \`await search({ query })\` to inspect hidden MCP and workspace tool namespaces.`
++  }
++  return base
++}
++
++function buildDescriptors(session: ToolSession, input: ToolContext, shell: ShellBridge) {
++  const mcpSafeToOriginal = new Map<string, string>()
++  const mcpDescriptors: McpToolDescriptor[] = []
++  if (!session.codeModeEnabled) return { mcpDescriptors, mcpSafeToOriginal }
++
++  const used = new Set<string>()
++  const bridgeShell = shell.canAdvertise(session, input.agent)
++  for (const [toolName, info] of Object.entries(input.tools)) {
++    if (toolName === ACP_PROVIDER_ID) continue
++    if (NATIVE_SHADOWED_TOOLS.has(toolName) && !(bridgeShell && toolName === "shell")) continue
++    const safeName = sanitizeMcpToolName(toolName, used)
++    mcpSafeToOriginal.set(safeName, toolName)
++    mcpDescriptors.push({
++      name: safeName,
++      description: enrichMcpToolDescription(toolName, info.description || ""),
++      inputSchema: info.input,
++    })
++  }
++  return { mcpDescriptors, mcpSafeToOriginal }
++}
++
++export function snapshotFor(session: ToolSession, input: ToolContext, shell: ShellBridge): SessionContextSnapshot {
++  // A change in the description or schema must invalidate the cached catalog too.
++  const toolSignature = Object.entries(input.tools)
++    .map(([name, info]) => {
++      let schema: string
++      try {
++        const stringified = JSON.stringify(info.input ?? null)
++        schema = typeof stringified === "string" ? stringified : String(typeof info.input)
++      } catch {
++        schema = String(typeof info.input)
++      }
++      return `${name}\0${info.description ?? ""}\0${schema}`
++    })
++    .sort()
++    .join("\0")
++  const prev = session.contextSnapshot
++  if (prev && prev.systemText === input.systemText && prev.agent === input.agent && prev.toolSignature === toolSignature) {
++    return prev
++  }
++  return { ...input, toolSignature, ...buildDescriptors(session, input, shell) }
++}
++
++/** Rebuild the advertised tools after a mode change without rehashing the input schemas. */
++export function refreshDescriptors(session: ToolSession, shell: ShellBridge): SessionContextSnapshot | undefined {
++  const snapshot = session.contextSnapshot
++  if (snapshot) return { ...snapshot, ...buildDescriptors(session, snapshot, shell) }
++}
++
++/** agy caches tools/list per ACP session. Plan can hide shell even with identical input schemas. */
++export function acpToolsSignatureFor(session: ToolSession): string {
++  if (!session.codeModeEnabled) return "pure"
++  const snap = session.contextSnapshot
++  if (!snap) return "code:__missing__"
++  return `code:${snap.mcpSafeToOriginal.has("shell")}:${snap.toolSignature}`
++}
