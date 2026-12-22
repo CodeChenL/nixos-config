@@ -143,6 +143,25 @@ in
   unstable = import inputs.nixpkgs-unstable {
     system = prev.stdenv.hostPlatform.system;
     config = { allowUnfree = true; };
+    overlays = [
+      (_: unstablePrev: {
+        # nixpkgs 的 wechat 固定到 Wayback 20261120 快照，但该快照当前被重定向到
+        # 旧版 4.1.13.26（hash 不匹配）；直接抓官方 CDN 上仍可用的同版文件。
+        wechat = unstablePrev.wechat.overrideAttrs (_old: {
+          src = unstablePrev.fetchurl (
+            if unstablePrev.stdenv.hostPlatform.isAarch64
+            then {
+              url = "https://dldir1.qq.com/weixin/Universal/Linux/WeChatLinux_arm64.deb";
+              hash = "sha256-ue4SukF/9ohA1XAg73AUq7I8e09MAM6AdnKxAMkLyFM=";
+            }
+            else {
+              url = "https://dldir1.qq.com/weixin/Universal/Linux/WeChatLinux_x86_64.deb";
+              hash = "sha256-1bIcbiEYaliywv1BcSpO+Q+UUnNZMaa4UA6FxbCROws=";
+            }
+          );
+        });
+      })
+    ];
   };
   master = import inputs.nixpkgs-master {
     system = prev.stdenv.hostPlatform.system;
@@ -302,6 +321,7 @@ in
     '';
   };
 
+  antigravity-cli = import ./pkgs/antigravity-cli { inherit final prev; };
   codex-desktop-api-key = import ./pkgs/codex-desktop-api-key { inherit inputs final prev; };
   freedownloadmanager = import ./pkgs/freedownloadmanager { inherit inputs final prev; };
   ghidra-mcp-bridge = if ghidraMcpPackages != null then ghidraMcpPackages.bridge else null;

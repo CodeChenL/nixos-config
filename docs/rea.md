@@ -1,6 +1,6 @@
 # REA：声明式 headless 接线
 
-REA 固定为 **7.0.0**，由 Nix 提供 `rea` 与 `rea-agents`，不运行
+REA 固定为 **7.2.0**，由 Nix 提供 `rea` 与 `rea-agents`，不运行
 `npx`、`rea setup`、`rea update` 或上游安装流程。
 包使用 npm 发布物及同版 Git tag 的 lockfile，分别锁定内容哈希；生产依赖
 在 Nix 构建阶段安装，运行时无需下载 npm 包。更新版本请改
@@ -55,6 +55,15 @@ rea doctor --skill --json
 - 最终 Nix 包调用 Ghidra 12.1.2 反编译自建 ELF，得到与源码一致的
   `return n * 7 + 0xb;`，分析结束后临时 Ghidra 目录无残留。
 - OpenCode JSON 与 Codex TOML 的生成配置校验通过，既有 MCP 保留。
+
+## 验证记录（2026-12-22，7.2.0 升级）
+
+- `nix build .#nixosConfigurations.ChenIdeaCentre.pkgs.rea` 与
+  `pkgs.rea.tests.smoke` 通过；`rea --version` = 7.2.0。
+- smoke 覆盖真实 MCP stdio 初始化、`tools/list`（288 项）、技能版本 64、
+  原生 PTY 捕获与进程清理，以及 Ghidra provider 检查。
+- 7.2.0 相比 7.0.0：skill 版本 63 → 64、MCP 工具数 274 → 288；npmDepsHash 随
+  lockfile/依赖更新刷新。
 
 ## 验证记录（2026-12-04，7.0.0 升级）
 

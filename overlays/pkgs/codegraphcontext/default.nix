@@ -60,15 +60,15 @@ assert lib.versions.majorMinor python3Packages.python.version == "3.13";
 
 python3Packages.buildPythonApplication rec {
   pname = "codegraphcontext";
-  version = "0.6.13";
+  version = "0.6.15";
   pyproject = true;
 
   src = fetchFromGitHub {
     owner = "CodeGraphContext";
     repo = "CodeGraphContext";
-    # 0.6.13 尚未打 tag（上游 tag 止于 v0.5.7），按 main 提交钉住
-    rev = "6ed71a9f03f8eefec5bf7c38d638425efdf92ffe";
-    hash = "sha256-S+D790hsJCq+A9JeL/qhEsKAaUcgAQTac/1jxqmBdKA=";
+    # 0.6.15 尚未打 tag（上游 tag 止于 v0.5.7），按 main 提交钉住
+    rev = "2148986db87ee15b8c718714d1ebd9251c4e73c2";
+    hash = "sha256-hdtVjgZfrbCELFPcPED+Xuo88pT3zjL47CbNPzcfUBw=";
   };
 
   build-system = with python3Packages; [ setuptools ];
@@ -81,6 +81,7 @@ python3Packages.buildPythonApplication rec {
     rich
     inquirerpy
     python-dotenv
+    jsonschema
     tree-sitter
     tree-sitter-language-pack
     tree-sitter-c-sharp

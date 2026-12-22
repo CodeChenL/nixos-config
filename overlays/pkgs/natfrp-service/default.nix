@@ -4,14 +4,12 @@
 final.callPackage (
     { lib, stdenvNoCC, fetchzip, zstd }:
     let
-      version = "3.1.8";
+      version = "3.1.9";
       arch = if final.stdenv.hostPlatform.isAarch64 then "arm64" else "amd64";
       hash = if final.stdenv.hostPlatform.isAarch64
-        # 2026-10-07 厂商整目录重传资产后 arm64 内容变更；2026-11-18 以
-        # nix-prefetch-url --unpack 实测更新（amd64 未变，仍与原钉版一致）。
-        # 新包经 binfmt 验证：frpc 0.51.0-sakura-15 / natfrp-service 3.1.8。
-        then "sha256-SoTbGmCdxbStCn/gxW0Xq4VCUH1kIF1KK1vqU1+5GyA="
-        else "sha256-H9pWNr4gOYk2fYMRUpKyGDHVA5d6ur9Jr6sbReab3vI=";
+        # 2026-12-22 更新到 3.1.9，以 nix store prefetch-file --unpack 实测。
+        then "sha256-vkMyY8BHb7eK3eeVWv/ndT8dyx3j14msrSz3iflM5zY="
+        else "sha256-ELu0+t1T18pQuXR98QQWRZ6Xd114bj/2vsZ+UDsN4Yg=";
     in
     stdenvNoCC.mkDerivation {
       pname = "natfrp-service";

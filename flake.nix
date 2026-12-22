@@ -69,11 +69,6 @@
       flake = false;
     };
 
-    fcitx5-vinput = {
-      url = "github:xifan2333/fcitx5-vinput";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
     radxa-linkr-debugger = {
       url = "github:xzl01/agent-debugboard/next";
       inputs.nixpkgs.follows = "nixpkgs";

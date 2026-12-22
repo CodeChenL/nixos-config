@@ -2,7 +2,7 @@
 #
 # 贝锐蒲公英访问端（PgyVisitor）Linux 客户端。
 # 闭源软件，官方仅提供 deb/rpm 二进制：
-#   https://pgy.oray.com/softwares/153/download/2549/PgyVisitor-6.9.0-amd64.deb
+#   https://dl.oray.com/pgy/linux/PgyVisitor-6.9.0-amd64.deb
 #
 # 包内组件：
 #   sbin/pgyvpn_svr  核心守护进程（动态链接，需要 libstdc++）
@@ -30,7 +30,7 @@ final.callPackage (
       version = "6.9.0";
 
       src = fetchurl {
-        url = "https://pgy.oray.com/softwares/153/download/2549/PgyVisitor-${version}-amd64.deb";
+        url = "https://dl.oray.com/pgy/linux/PgyVisitor-${version}-amd64.deb";
         hash = "sha256-OlPhs2Jm9QMcm001wC3xhYNDf+2zhKWOiX3efCrItg0=";
       };
 

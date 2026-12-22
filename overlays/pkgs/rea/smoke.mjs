@@ -14,7 +14,7 @@ const home = join(root, "home");
 assert.ok(lstatSync(`${pkg}/share/agents/skills/reverse-engineer-anything`).isDirectory(),
   "Export a real skill directory that survives cp -r aggregation");
 mkdirSync(join(home, ".agents", "skills"), { recursive: true });
-// rea 7.0.0 rejects a symlinked skill directory (classification: config_drift,
+// rea 7.x rejects a symlinked skill directory (classification: config_drift,
 // "Skill directory is a symbolic link"), so install a real copy instead.
 cpSync(`${pkg}/share/agents/skills/reverse-engineer-anything`,
   join(home, ".agents", "skills", "reverse-engineer-anything"), { recursive: true });
@@ -32,13 +32,13 @@ const run = (name, args, executable = "rea") => {
   assert.equal(result.status, 0, `${name}: ${result.error ?? result.stderr}\n${result.stdout}`);
   return result.stdout;
 };
-assert.equal(run("version", ["--version"]).trim(), "7.0.0");
-assert.equal(run("alias-version", ["--version"], "rea-agents").trim(), "7.0.0");
+assert.equal(run("version", ["--version"]).trim(), "7.2.0");
+assert.equal(run("alias-version", ["--version"], "rea-agents").trim(), "7.2.0");
 run("mcp-doctor", ["mcp", "doctor", "--format", "json"]);
 const skill = JSON.parse(run("skill-doctor", ["doctor", "--skill", "--json"]));
 assert.equal(skill.healthy, true);
-assert.equal(skill.identity.skill.installed_version, "63");
-assert.equal(skill.identity.skill.installed_tool_count, 274);
+assert.equal(skill.identity.skill.installed_version, "64");
+assert.equal(skill.identity.skill.installed_tool_count, 288);
 if (provider === "ghidra") {
   const doctor = JSON.parse(run("ghidra-doctor", ["doctor", "--provider", "ghidra", "--json"]));
   assert.equal(doctor.healthy, true);
@@ -80,10 +80,10 @@ try {
     protocolVersion: "2025-06-18", capabilities: {},
     clientInfo: { name: "rea-nix-smoke", version: "1" },
   });
-  assert.equal(initialized.serverInfo.version, "7.0.0");
+  assert.equal(initialized.serverInfo.version, "7.2.0");
   child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
   const catalog = await request(2, "tools/list", {});
-  assert.equal(catalog.tools.length, 274);
+  assert.equal(catalog.tools.length, 288);
   assert.ok(catalog.tools.some(tool => tool.name === "capture_process_scenario"));
   writeFileSync(join(root, "mcp.json"), JSON.stringify({ initialized, catalog }, null, 2));
 } finally {
@@ -96,4 +96,4 @@ try {
   writeFileSync(join(root, "mcp.stderr"), stderr);
   assert.equal(child.exitCode, 0, `MCP did not shut down cleanly: ${child.signalCode}\n${stderr}`);
 }
-console.log(`REA 7.0.0 CLI / skill 63 / MCP 274 tools / native PTY passed; evidence: ${root}`);
+console.log(`REA 7.2.0 CLI / skill 64 / MCP 288 tools / native PTY passed; evidence: ${root}`);
