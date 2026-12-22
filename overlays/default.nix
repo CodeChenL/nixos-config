@@ -171,17 +171,33 @@ in
     };
     overlays = [
       (_: masterPrev: {
+        chatgpt = import ./pkgs/chatgpt { inherit masterPrev; };
+
         # 桌面账号接口显示 ChatGPT 登录信息，供应商仍使用自己的凭据。
         codex = masterPrev.codex.overrideAttrs (old: {
+          version = "0.179.0";
+          buildCommit = "def35dcf1e9d26e96d542cbe87d9db15d088cb6b";
+          src = masterPrev.fetchFromGitHub {
+            owner = "openai";
+            repo = "codex";
+            rev = "rust-v0.179.0";
+            hash = "sha256-TXyJ7yfTp+hUZq0/7djwULjuhhJlfwqnyLkERGzMG1s=";
+          };
+          cargoHash = "sha256-eiAMnE6RaK460fMjfj/slbeb/56I/XfQ2gDLvv2NGE0=";
           patches = (old.patches or [ ]) ++ [
             ./pkgs/codex-auth-status-openai.patch
+            # Models.dev 生成的代理模型仍使用 JSON function 风格的 exec。
             ./pkgs/codex-code-mode-function.patch
+            # 修复 pending tool call 被 Goal/自动压缩消息插队后的 call/output 顺序。
+            ./pkgs/codex-tool-output-order.patch
           ];
         });
       })
     ];
   };
-  llm-agents = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system};
+  llm-agents = llmAgents // {
+    inherit dsh;
+  };
 
   nur =
     let
@@ -322,7 +338,6 @@ in
   };
 
   antigravity-cli = import ./pkgs/antigravity-cli { inherit final prev; };
-  codex-desktop-api-key = import ./pkgs/codex-desktop-api-key { inherit inputs final prev; };
   freedownloadmanager = import ./pkgs/freedownloadmanager { inherit inputs final prev; };
   ghidra-mcp-bridge = if ghidraMcpPackages != null then ghidraMcpPackages.bridge else null;
   ghidra-mcp-extension = if ghidraMcpPackages != null then ghidraMcpPackages.extension else null;

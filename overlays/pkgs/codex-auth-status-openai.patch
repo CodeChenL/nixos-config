@@ -1,16 +1,19 @@
+diff --git a/app-server/src/request_processors/account_processor.rs b/app-server/src/request_processors/account_processor.rs
+index be5f06f..6a9ebfb 100644
 --- a/app-server/src/request_processors/account_processor.rs
 +++ b/app-server/src/request_processors/account_processor.rs
-@@ -1132,6 +1132,20 @@
+@@ -1138,6 +1138,21 @@ impl AccountRequestProcessor {
          RefreshTokenRequestOutcome::NotAttemptedOrSucceeded
      }
-
+ 
 +    // Account RPCs use the desktop login even when the gateway has its own credential.
 +    fn chatgpt_auth_for_custom_provider(
 +        &self,
-+        config: &Config,
++        requires_openai_auth: bool,
++        has_custom_provider_auth: bool,
 +        auth: Option<CodexAuth>,
 +    ) -> Option<CodexAuth> {
-+        if config.model_provider.requires_openai_auth || config.model_provider.auth.is_none() {
++        if requires_openai_auth || !has_custom_provider_auth {
 +            return None;
 +        }
 +        auth.filter(|auth| {
@@ -21,64 +24,19 @@
      async fn get_auth_status_response(
          &self,
          params: GetAuthStatusParams,
-@@ -1147,60 +1161,57 @@
+@@ -1153,60 +1168,61 @@ impl AccountRequestProcessor {
          let config = self.load_latest_config().await;
          let requires_openai_auth = config.model_provider.requires_openai_auth;
-
+ 
 -        let response = if !requires_openai_auth {
 -            GetAuthStatusResponse {
-+        let auth = if do_refresh || !requires_openai_auth {
-+            self.auth_manager.auth_cached()
-+        } else {
-+            self.auth_manager.auth().await
-+        };
-+        let auth = if requires_openai_auth {
-+            auth
-+        } else {
-+            self.chatgpt_auth_for_custom_provider(&config, auth)
-+        };
-+        let response = match auth {
-+            Some(auth) => {
-+                let permanent_refresh_failure =
-+                    self.auth_manager.refresh_failure_for_auth(&auth).is_some();
-+                let auth_mode = auth_mode_to_api(auth.api_auth_mode());
-+                let (reported_auth_method, token_opt) =
-+                    if self.auth_manager.is_workload_identity_selected()
-+                        || matches!(
-+                            auth,
-+                            CodexAuth::Headers(_)
-+                                | CodexAuth::AgentIdentity(_)
-+                                | CodexAuth::PersonalAccessToken(_)
-+                        )
-+                        || include_token && permanent_refresh_failure
-+                    {
-+                        // Host-owned and metadata-bearing credentials are never exported.
-+                        (Some(auth_mode), None)
-+                    } else {
-+                        match auth.get_token() {
-+                            Ok(token) if !token.is_empty() => {
-+                                let tok = if include_token { Some(token) } else { None };
-+                                (Some(auth_mode), tok)
-+                            }
-+                            Ok(_) => (None, None),
-+                            Err(err) => {
-+                                tracing::warn!("failed to get token for auth status: {err}");
-+                                (None, None)
-+                            }
-+                        }
-+                    };
-+                GetAuthStatusResponse {
-+                    auth_method: reported_auth_method,
-+                    auth_token: token_opt,
-+                    requires_openai_auth: Some(requires_openai_auth),
-+                }
-+            }
-+            None => GetAuthStatusResponse {
-                 auth_method: None,
-                 auth_token: None,
+-                auth_method: None,
+-                auth_token: None,
 -                requires_openai_auth: Some(false),
 -            }
--        } else {
++        let auth = if do_refresh || !requires_openai_auth {
++            self.auth_manager.auth_cached()
+         } else {
 -            let auth = if do_refresh {
 -                self.auth_manager.auth_cached()
 -            } else {
@@ -112,28 +70,77 @@
 -                                    tracing::warn!("failed to get token for auth status: {err}");
 -                                    (None, None)
 -                                }
--                            }
++            self.auth_manager.auth().await
++        };
++        let auth = if requires_openai_auth {
++            auth
++        } else {
++            self.chatgpt_auth_for_custom_provider(
++                requires_openai_auth,
++                config.model_provider.auth.is_some(),
++                auth,
++            )
++        };
++        let response = match auth {
++            Some(auth) => {
++                let permanent_refresh_failure =
++                    self.auth_manager.refresh_failure_for_auth(&auth).is_some();
++                let auth_mode = auth_mode_to_api(auth.api_auth_mode());
++                let (reported_auth_method, token_opt) =
++                    if self.auth_manager.is_workload_identity_selected()
++                        || matches!(
++                            auth,
++                            CodexAuth::Headers(_)
++                                | CodexAuth::AgentIdentity(_)
++                                | CodexAuth::PersonalAccessToken(_)
++                        )
++                        || include_token && permanent_refresh_failure
++                    {
++                        // Host-owned and metadata-bearing credentials are never exported.
++                        (Some(auth_mode), None)
++                    } else {
++                        match auth.get_token() {
++                            Ok(token) if !token.is_empty() => {
++                                let tok = if include_token { Some(token) } else { None };
++                                (Some(auth_mode), tok)
+                             }
 -                        };
 -                    GetAuthStatusResponse {
 -                        auth_method: reported_auth_method,
 -                        auth_token: token_opt,
 -                        requires_openai_auth: Some(true),
 -                    }
--                }
++                            Ok(_) => (None, None),
++                            Err(err) => {
++                                tracing::warn!("failed to get token for auth status: {err}");
++                                (None, None)
++                            }
++                        }
++                    };
++                GetAuthStatusResponse {
++                    auth_method: reported_auth_method,
++                    auth_token: token_opt,
++                    requires_openai_auth: Some(requires_openai_auth),
+                 }
 -                None => GetAuthStatusResponse {
 -                    auth_method: None,
 -                    auth_token: None,
 -                    requires_openai_auth: Some(true),
 -                },
--            }
+             }
++            None => GetAuthStatusResponse {
++                auth_method: None,
++                auth_token: None,
 +                requires_openai_auth: Some(requires_openai_auth),
 +            },
          };
-
+ 
          Ok(response)
+diff --git a/app-server/src/request_processors/account_processor/workspace_routing.rs b/app-server/src/request_processors/account_processor/workspace_routing.rs
+index 1466f3c..5e232cc 100644
 --- a/app-server/src/request_processors/account_processor/workspace_routing.rs
 +++ b/app-server/src/request_processors/account_processor/workspace_routing.rs
-@@ -353,9 +353,21 @@
+@@ -367,9 +367,24 @@ impl AccountRequestProcessor {
                  config.model_provider.clone(),
                  Some(self.auth_manager.clone()),
              );
@@ -144,8 +151,11 @@
 +            // Discover account routing for the desktop without changing model request routing.
 +            if request.is_none()
 +                && account_state.account.is_none()
-+                && let Some(chatgpt_auth) =
-+                    self.chatgpt_auth_for_custom_provider(&config, auth.clone())
++                && let Some(chatgpt_auth) = self.chatgpt_auth_for_custom_provider(
++                    config.model_provider.requires_openai_auth,
++                    config.model_provider.auth.is_some(),
++                    auth.clone(),
++                )
 +                && let Some(plan_type) = chatgpt_auth.account_plan_type()
 +            {
 +                account_state.account = Some(ProviderAccount::Chatgpt {

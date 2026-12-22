@@ -48,7 +48,7 @@ function patchPreloadBridge() {
   regularFile(preloadPath, "Electron preload");
   const source = fs.readFileSync(preloadPath, "utf8");
   if (source.includes(DREAM_SKIN_DISABLE_BRIDGE)) return;
-  const anchor = "getBuildFlavor:()=>";
+  const anchor = "buildFlavor:ef,deviceCheckSupported";
   if (source.split(anchor).length !== 2) fail("expected exactly one Electron preload bridge anchor");
   const patchedSource = source.replace(anchor, `${DREAM_SKIN_DISABLE_BRIDGE}${anchor}`);
   try {

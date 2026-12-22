@@ -1,0 +1,405 @@
+diff --git a/core/src/context_manager/history.rs b/core/src/context_manager/history.rs
+index d3cc767..25dfe99 100644
+--- a/core/src/context_manager/history.rs
++++ b/core/src/context_manager/history.rs
+@@ -1429,6 +1429,10 @@ impl ContextManager {
+         // Paired outputs must have a corresponding call; named external outputs stand alone.
+         normalize::remove_orphan_outputs(items);
+ 
++        // Keep outputs in the contiguous block after their calls. Context updates can
++        // otherwise be recorded while a call is pending and split the pair.
++        normalize::move_call_outputs_after_calls(items);
++
+         normalize::strip_unsupported_media(input_modalities, items);
+ 
+         self.last_model_output_item_count = items
+diff --git a/core/src/context_manager/history_tests.rs b/core/src/context_manager/history_tests.rs
+index 1198cab..aa00b16 100644
+--- a/core/src/context_manager/history_tests.rs
++++ b/core/src/context_manager/history_tests.rs
+@@ -3298,6 +3298,204 @@ fn normalize_mixed_inserts_and_removals() {
+     );
+ }
+ 
++#[test]
++fn normalize_moves_late_output_before_injected_user_message() {
++    let call = ResponseItem::FunctionCall {
++        status: None,
++        encrypted_content: None,
++        id: None,
++        name: "do_it".to_string(),
++        namespace: None,
++        arguments: "{}".to_string(),
++        call_id: "call-x".to_string(),
++        encrypted_function_args: None,
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let output = ResponseItem::FunctionCallOutput {
++        id: None,
++        call_id: Some("call-x".to_string()),
++        name: None,
++        namespace: None,
++        output: FunctionCallOutputPayload::from_text("ok".to_string()),
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let injected = ResponseItem::Message {
++        status: None,
++        encrypted_content: None,
++        id: None,
++        role: "user".to_string(),
++        content: vec![ContentItem::InputText {
++            text: "goal update".to_string(),
++        }],
++        phase: None,
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let mut history = create_history_with_items(vec![call, injected, output]);
++
++    history.normalize_history(&default_input_modalities());
++
++    let items = raw_items(&history);
++    assert!(matches!(
++        items.as_slice(),
++        [
++            ResponseItem::FunctionCall { call_id, .. },
++            ResponseItem::FunctionCallOutput {
++                call_id: Some(output_call_id),
++                ..
++            },
++            ResponseItem::Message { role, .. },
++        ] if call_id == "call-x" && output_call_id == "call-x" && role == "user"
++    ));
++}
++
++#[test]
++fn normalize_groups_parallel_outputs_after_their_call_run() {
++    let call = |call_id: &str| ResponseItem::FunctionCall {
++        status: None,
++        encrypted_content: None,
++        id: None,
++        name: "do_it".to_string(),
++        namespace: None,
++        arguments: "{}".to_string(),
++        call_id: call_id.to_string(),
++        encrypted_function_args: None,
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let output = |call_id: &str| ResponseItem::FunctionCallOutput {
++        id: None,
++        call_id: Some(call_id.to_string()),
++        name: None,
++        namespace: None,
++        output: FunctionCallOutputPayload::from_text(call_id.to_string()),
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let injected = ResponseItem::Message {
++        status: None,
++        encrypted_content: None,
++        id: None,
++        role: "user".to_string(),
++        content: vec![ContentItem::InputText {
++            text: "goal update".to_string(),
++        }],
++        phase: None,
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let mut history = create_history_with_items(vec![
++        call("call-1"),
++        call("call-2"),
++        injected,
++        output("call-2"),
++        output("call-1"),
++    ]);
++
++    history.normalize_history(&default_input_modalities());
++
++    let items = raw_items(&history);
++    assert!(matches!(
++        items.as_slice(),
++        [
++            ResponseItem::FunctionCall {
++                call_id: first_call_id,
++                ..
++            },
++            ResponseItem::FunctionCall {
++                call_id: second_call_id,
++                ..
++            },
++            ResponseItem::FunctionCallOutput {
++                call_id: Some(first_output_id),
++                ..
++            },
++            ResponseItem::FunctionCallOutput {
++                call_id: Some(second_output_id),
++                ..
++            },
++            ResponseItem::Message { role, .. },
++        ] if first_call_id == "call-1"
++            && second_call_id == "call-2"
++            && first_output_id == "call-2"
++            && second_output_id == "call-1"
++            && role == "user"
++    ));
++}
++
++#[test]
++fn normalize_preserves_sequential_call_output_boundaries() {
++    let call = |call_id: &str| ResponseItem::FunctionCall {
++        status: None,
++        encrypted_content: None,
++        id: None,
++        name: "do_it".to_string(),
++        namespace: None,
++        arguments: "{}".to_string(),
++        call_id: call_id.to_string(),
++        encrypted_function_args: None,
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let output = |call_id: &str| ResponseItem::FunctionCallOutput {
++        id: None,
++        call_id: Some(call_id.to_string()),
++        name: None,
++        namespace: None,
++        output: FunctionCallOutputPayload::from_text(call_id.to_string()),
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let mut history = create_history_with_items(vec![
++        call("call-1"),
++        output("call-1"),
++        call("call-2"),
++        output("call-2"),
++    ]);
++
++    history.normalize_history(&default_input_modalities());
++
++    assert_eq!(
++        raw_items(&history),
++        vec![
++            call("call-1"),
++            output("call-1"),
++            call("call-2"),
++            output("call-2"),
++        ]
++    );
++}
++
++#[test]
++fn normalize_keeps_output_after_non_message_separator() {
++    let call = ResponseItem::FunctionCall {
++        status: None,
++        encrypted_content: None,
++        id: None,
++        name: "do_it".to_string(),
++        namespace: None,
++        arguments: "{}".to_string(),
++        call_id: "call-x".to_string(),
++        encrypted_function_args: None,
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let reasoning = ResponseItem::Reasoning {
++        id: None,
++        summary: Vec::new(),
++        content: Some(Vec::new()),
++        encrypted_content: None,
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let output = ResponseItem::FunctionCallOutput {
++        id: None,
++        call_id: Some("call-x".to_string()),
++        name: None,
++        namespace: None,
++        output: FunctionCallOutputPayload::from_text("ok".to_string()),
++        internal_chat_message_metadata_passthrough: None,
++    };
++    let mut history =
++        create_history_with_items(vec![call.clone(), reasoning.clone(), output.clone()]);
++
++    history.normalize_history(&default_input_modalities());
++
++    assert_eq!(raw_items(&history), vec![call, reasoning, output]);
++}
++
+ #[test]
+ fn normalize_adds_missing_output_for_function_call_inserts_output() {
+     let items = vec![ResponseItem::FunctionCall {
+diff --git a/core/src/context_manager/normalize.rs b/core/src/context_manager/normalize.rs
+index 30af3da..5f294fd 100644
+--- a/core/src/context_manager/normalize.rs
++++ b/core/src/context_manager/normalize.rs
+@@ -7,7 +7,9 @@ use codex_protocol::models::FunctionCallOutputContentItem;
+ use codex_protocol::models::FunctionCallOutputPayload;
+ use codex_protocol::models::ResponseItem;
+ use codex_protocol::openai_models::InputModality;
++use std::collections::HashMap;
+ use std::collections::HashSet;
++use std::collections::VecDeque;
+ use uuid::Uuid;
+ 
+ use crate::context::ContextualUserFragment;
+@@ -204,6 +206,166 @@ pub(super) fn orphan_outputs(
+     })
+ }
+ 
++fn call_id_for_call(item: &ResponseItem) -> Option<&str> {
++    match item {
++        ResponseItem::FunctionCall { call_id, .. }
++        | ResponseItem::CustomToolCall { call_id, .. } => Some(call_id.as_str()),
++        ResponseItem::ToolSearchCall {
++            call_id: Some(call_id),
++            ..
++        }
++        | ResponseItem::LocalShellCall {
++            call_id: Some(call_id),
++            ..
++        } => Some(call_id.as_str()),
++        _ => None,
++    }
++}
++
++fn call_id_for_output(item: &ResponseItem) -> Option<&str> {
++    match item {
++        ResponseItem::FunctionCallOutput {
++            call_id: Some(call_id),
++            ..
++        }
++        | ResponseItem::ToolSearchOutput {
++            call_id: Some(call_id),
++            ..
++        }
++        | ResponseItem::CustomToolCallOutput { call_id, .. } => Some(call_id.as_str()),
++        _ => None,
++    }
++}
++
++/// Keeps every tool output in the contiguous block immediately following its
++/// call run. Goal updates, auto-compaction, and steering can otherwise append
++/// a user message while a tool call is still pending, leaving the output after
++/// that message. Responses providers validate the call/output pairing from
++/// order, so a present-but-late output is still rejected as missing.
++pub(crate) fn move_call_outputs_after_calls(items: &mut Vec<ResponseItemEnvelope>) {
++    // First pass is read-only. Only a Message between a call run and one of its
++    // outputs is the known history race; normal histories return without rebuild.
++    let mut call_runs = HashMap::<String, usize>::new();
++    let mut run_ends = Vec::<usize>::new();
++    let mut output_positions = Vec::<(usize, String)>::new();
++    let mut current_run = None;
++    for (index, envelope) in items.iter().enumerate() {
++        if let Some(call_id) = call_id_for_call(&envelope.item) {
++            let run = match current_run {
++                Some(run) => run,
++                None => {
++                    let run = run_ends.len();
++                    run_ends.push(index);
++                    current_run = Some(run);
++                    run
++                }
++            };
++            run_ends[run] = index;
++            call_runs.insert(call_id.to_string(), run);
++            continue;
++        }
++        current_run = None;
++        if let Some(call_id) = call_id_for_output(&envelope.item) {
++            output_positions.push((index, call_id.to_string()));
++        }
++    }
++
++    let mut runs_to_move = HashSet::new();
++    for (output_index, call_id) in &output_positions {
++        let Some(run) = call_runs.get(call_id) else {
++            continue;
++        };
++        let run_end = run_ends[*run];
++        if *output_index > run_end
++            && items[run_end + 1..*output_index]
++                .iter()
++                .any(|envelope| matches!(envelope.item, ResponseItem::Message { .. }))
++        {
++            runs_to_move.insert(*run);
++        }
++    }
++    if runs_to_move.is_empty() {
++        return;
++    }
++
++    // Move every output of an affected run together so parallel completion order
++    // and sequential call/output boundaries remain unchanged.
++    let mut outputs = HashMap::<String, VecDeque<(usize, ResponseItemEnvelope)>>::new();
++    let mut retained = Vec::<(ResponseItemEnvelope, Option<usize>)>::with_capacity(items.len());
++    let mut next_run = 0usize;
++    let mut next_output_order = 0usize;
++    let mut current_run = None;
++    for envelope in items.drain(..) {
++        if call_id_for_call(&envelope.item).is_some() {
++            let run = match current_run {
++                Some(run) => run,
++                None => {
++                    let run = next_run;
++                    next_run += 1;
++                    current_run = Some(run);
++                    run
++                }
++            };
++            retained.push((envelope, Some(run)));
++            continue;
++        }
++        current_run = None;
++        match call_id_for_output(&envelope.item) {
++            Some(call_id)
++                if call_runs
++                    .get(call_id)
++                    .is_some_and(|run| runs_to_move.contains(run)) =>
++            {
++                outputs
++                    .entry(call_id.to_string())
++                    .or_default()
++                    .push_back((next_output_order, envelope));
++                next_output_order += 1;
++            }
++            _ => retained.push((envelope, None)),
++        }
++    }
++
++    let flush_outputs =
++        |normalized: &mut Vec<ResponseItemEnvelope>,
++         pending_calls: &mut Vec<String>,
++         outputs: &mut HashMap<String, VecDeque<(usize, ResponseItemEnvelope)>>| {
++            let mut ordered_outputs = Vec::new();
++            for call_id in pending_calls.drain(..) {
++                if let Some(matching_outputs) = outputs.remove(&call_id) {
++                    ordered_outputs.extend(matching_outputs);
++                }
++            }
++            ordered_outputs.sort_by_key(|(order, _)| *order);
++            normalized.extend(ordered_outputs.into_iter().map(|(_, output)| output));
++        };
++
++    let mut normalized = Vec::with_capacity(retained.len());
++    let mut pending_calls = Vec::new();
++    let mut active_run = None;
++    for (envelope, run) in retained {
++        match run {
++            Some(run) => {
++                if active_run != Some(run) {
++                    flush_outputs(&mut normalized, &mut pending_calls, &mut outputs);
++                    active_run = Some(run);
++                }
++                if let Some(call_id) = call_id_for_call(&envelope.item) {
++                    pending_calls.push(call_id.to_string());
++                }
++                normalized.push(envelope);
++            }
++            None => {
++                flush_outputs(&mut normalized, &mut pending_calls, &mut outputs);
++                active_run = None;
++                normalized.push(envelope);
++            }
++        }
++    }
++    flush_outputs(&mut normalized, &mut pending_calls, &mut outputs);
++    *items = normalized;
++}
++
+ pub(crate) fn remove_orphan_outputs(items: &mut Vec<ResponseItemEnvelope>) {
+     let mut orphan_positions = Vec::new();
+     for (position, key) in orphan_outputs(items) {

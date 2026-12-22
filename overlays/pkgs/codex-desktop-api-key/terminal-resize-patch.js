@@ -36,22 +36,22 @@ const assets = process.argv[2];
 const patches = [
   {
     name: "terminal resize observer",
-    anchor: "let J=new ResizeObserver(()=>{j()});return J.observe(e),()=>{i=!0,",
+    anchor: "let O=new ResizeObserver(()=>{x()});return O.observe(e),()=>{r=!0,",
     replacement: [
       "let lastTerminalFit = -Infinity, terminalFitTimer = null;",
       "const fitTerminal = () => {",
       "  terminalFitTimer = null;",
       "  lastTerminalFit = performance.now();",
-      "  j();",
+      "  x();",
       "};",
       // Fit causes another layout pass. Coalesce bursts and deliver the last size.
-      "let J = new ResizeObserver(() => {",
+      "let O = new ResizeObserver(() => {",
       "  if (terminalFitTimer !== null) return;",
       "  const delay = 40 - (performance.now() - lastTerminalFit);",
       "  if (delay <= 0) fitTerminal();",
       "  else terminalFitTimer = setTimeout(fitTerminal, delay);",
       "});",
-      "return J.observe(e),()=>{i=!0,clearTimeout(terminalFitTimer),",
+      "return O.observe(e),()=>{r=!0,clearTimeout(terminalFitTimer),",
     ].join(" "),
   },
   {
@@ -97,14 +97,14 @@ const patches = [
   },
   {
     name: "xterm glyph collection",
-    anchor: 'let H=this._isCellInSelection(M,t),F=i&&M===a,W=T&&M>=f&&M<=p,N=!1;this._decorationService.forEachDecorationAtCell(M,t,void 0,e=>{N=!0});let U=I.getChars()||o.WHITESPACE_CELL_CHAR;if(" "===U&&(I.isUnderline()||I.isOverline())&&(U="\\xa0"),B=b*c-_.get(U,I.isBold(),I.isItalic()),C)',
+    anchor: 'let H=this._isCellInSelection(M,t),F=i&&M===a,W=T&&M>=f&&M<=p,U=!1;this._decorationService.forEachDecorationAtCell(M,t,void 0,e=>{U=!0});let N=I.getChars()||o.WHITESPACE_CELL_CHAR;if(" "===N&&(I.isUnderline()||I.isOverline())&&(N="\\xa0"),B=b*c-_.get(N,I.isBold(),I.isItalic()),C)',
     replacement: [
-      "let U=I.getChars()||o.WHITESPACE_CELL_CHAR;",
-      'if (" "===U && (I.isUnderline() || I.isOverline())) U="\\xa0";',
-      "if (collect) { collect(U,I.isBold(),I.isItalic()); M=P; continue; }",
-      "let H=this._isCellInSelection(M,t),F=i&&M===a,W=T&&M>=f&&M<=p,N=!1;",
-      "this._decorationService.forEachDecorationAtCell(M,t,void 0,e=>{N=!0});",
-      "if (B=b*c-_.get(U,I.isBold(),I.isItalic()),C)",
+      "let N=I.getChars()||o.WHITESPACE_CELL_CHAR;",
+      'if (" "===N && (I.isUnderline() || I.isOverline())) N="\\xa0";',
+      "if (collect) { collect(N,I.isBold(),I.isItalic()); M=P; continue; }",
+      "let H=this._isCellInSelection(M,t),F=i&&M===a,W=T&&M>=f&&M<=p,U=!1;",
+      "this._decorationService.forEachDecorationAtCell(M,t,void 0,e=>{U=!0});",
+      "if (B=b*c-_.get(N,I.isBold(),I.isItalic()),C)",
     ].join(" "),
   },
   {
@@ -123,8 +123,7 @@ for (const file of fs.readdirSync(assets)) {
     const occurrences = source.split(patch.anchor).length - 1;
     if (!occurrences) continue;
     if (occurrences !== 1 || patch.file) {
-      console.warn(`Skipping terminal resize optimization: ambiguous ${patch.name}`);
-      process.exit(0);
+      throw new Error(`terminal resize optimization: ambiguous ${patch.name}`);
     }
     patch.file = filename;
     source = source.replace(patch.anchor, () => patch.replacement);
@@ -134,7 +133,6 @@ for (const file of fs.readdirSync(assets)) {
 
 const missing = patches.find((patch) => !patch.file);
 if (missing) {
-  console.warn(`Skipping terminal resize optimization: missing ${missing.name}`);
-} else {
-  for (const [file, source] of pending) fs.writeFileSync(file, source);
+  throw new Error(`terminal resize optimization: missing ${missing.name}`);
 }
+for (const [file, source] of pending) fs.writeFileSync(file, source);

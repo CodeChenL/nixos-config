@@ -1,123 +1,8 @@
---- a/core/src/tools/code_mode/execute_spec.rs
-+++ b/core/src/tools/code_mode/execute_spec.rs
-@@ -1,5 +1,37 @@
-+use codex_protocol::openai_models::ModelInfo;
- use codex_tools::FreeformTool;
- use codex_tools::FreeformToolFormat;
-+use codex_tools::JsonSchema;
-+use codex_tools::ResponsesApiTool;
- use codex_tools::ToolSpec;
-+use std::collections::BTreeMap;
-+
-+#[derive(serde::Deserialize)]
-+#[serde(deny_unknown_fields)]
-+pub(crate) struct ExecFunctionArgs {
-+    pub(crate) code: String,
-+}
-+
-+pub(crate) fn uses_function_exec(model: &ModelInfo) -> bool {
-+    model
-+        .experimental_supported_tools
-+        .iter()
-+        .any(|tool| tool == "exec_function")
-+}
-+
-+pub(crate) fn create_function_exec_tool(description: String) -> ToolSpec {
-+    ToolSpec::Function(ResponsesApiTool {
-+        name: codex_code_mode::PUBLIC_TOOL_NAME.to_string(),
-+        description: format!("Pass the JavaScript source in the code argument.\n\n{description}"),
-+        strict: true,
-+        defer_loading: None,
-+        parameters: JsonSchema::object(
-+            BTreeMap::from([("code".to_string(), JsonSchema::string(None))]),
-+            Some(vec!["code".to_string()]),
-+            Some(false.into()),
-+        ),
-+        output_schema: None,
-+    })
-+}
-
- pub(crate) fn create_code_mode_tool(description: String) -> ToolSpec {
---- a/core/src/tools/code_mode/execute_handler.rs
-+++ b/core/src/tools/code_mode/execute_handler.rs
-@@ -3,4 +3,5 @@
- use crate::tools::context::ToolPayload;
- use crate::tools::context::boxed_tool_output;
-+use crate::tools::handlers::parse_arguments;
- use crate::tools::registry::CoreToolRuntime;
- use crate::tools::registry::ToolExecutor;
-@@ -12,4 +13,5 @@
-
- use super::ExecContext;
-+use super::ExecFunctionArgs;
- use super::PUBLIC_TOOL_NAME;
- use super::handle_runtime_response;
-@@ -231,6 +233,15 @@
-             handler_span,
-         );
--        let result = match payload {
--            ToolPayload::Custom { input } if is_exec_tool_name(&tool_name) => self
-+        let code = match payload {
-+            ToolPayload::Custom { input } if is_exec_tool_name(&tool_name) => Ok(input),
-+            ToolPayload::Function { arguments } if is_exec_tool_name(&tool_name) => {
-+                parse_arguments::<ExecFunctionArgs>(&arguments).map(|args| args.code)
-+            }
-+            _ => Err(FunctionCallError::RespondToModel(format!(
-+                "invalid {PUBLIC_TOOL_NAME} tool input"
-+            ))),
-+        };
-+        let result = match code {
-+            Ok(input) => self
-                 .execute(
-                     session,
-@@ -243,7 +254,5 @@
-                 .await
-                 .map(boxed_tool_output),
--            _ => Err(FunctionCallError::RespondToModel(format!(
--                "{PUBLIC_TOOL_NAME} expects raw JavaScript source text"
--            ))),
-+            Err(error) => Err(error),
-         };
-         telemetry.finish(
-@@ -258,5 +267,9 @@
- impl CoreToolRuntime for CodeModeExecuteHandler {
-     fn matches_kind(&self, payload: &ToolPayload) -> bool {
--        matches!(payload, ToolPayload::Custom { .. })
--    }
--}
-+        matches!(
-+            (&self.spec, payload),
-+            (ToolSpec::Freeform(_), ToolPayload::Custom { .. })
-+                | (ToolSpec::Function(_), ToolPayload::Function { .. })
-+        )
-+    }
-+}
---- a/core/src/tools/code_mode/mod.rs
-+++ b/core/src/tools/code_mode/mod.rs
-@@ -58,4 +58,7 @@
- use delegate::CodeModeDispatchWorker;
- pub(crate) use execute_handler::CodeModeExecuteHandler;
-+pub(crate) use execute_spec::ExecFunctionArgs;
-+pub(crate) use execute_spec::create_function_exec_tool;
-+pub(crate) use execute_spec::uses_function_exec;
- use output::CodeModeToolOutput;
- use response_adapter::into_function_call_output_content_items;
---- a/core/src/tools/spec_plan.rs
-+++ b/core/src/tools/spec_plan.rs
-@@ -1055,5 +1055,9 @@
-     let exec_definitions = incremental_exec_enabled.then(|| Arc::new(exec_definitions));
-     let execute_handler = CodeModeExecuteHandler::new(
--        create_code_mode_tool(exec_description),
-+        if crate::tools::code_mode::uses_function_exec(model_info) {
-+            crate::tools::code_mode::create_function_exec_tool(exec_description)
-+        } else {
-+            create_code_mode_tool(exec_description)
-+        },
-         code_mode_nested_tool_specs,
-         catalog_format,
+diff --git a/core/src/client_common.rs b/core/src/client_common.rs
+index 920da72..69a01eb 100644
 --- a/core/src/client_common.rs
 +++ b/core/src/client_common.rs
-@@ -1,4 +1,8 @@
+@@ -1,5 +1,9 @@
 +use crate::tools::code_mode::ExecFunctionArgs;
 +use crate::tools::code_mode::PUBLIC_TOOL_NAME;
 +use crate::tools::code_mode::uses_function_exec;
@@ -126,7 +11,9 @@
 +use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
  use codex_protocol::error::CodexErr;
  use codex_protocol::error::Result;
-@@ -10,7 +14,9 @@
+ use codex_protocol::models::BaseInstructions;
+@@ -9,9 +13,11 @@ use codex_protocol::models::FunctionCallOutputContentItem;
+ use codex_protocol::models::ImageDetail;
  use codex_protocol::models::ResponseItem;
  use codex_protocol::openai_models::ModelInfo;
 +use codex_protocol::openai_models::ToolMode;
@@ -136,7 +23,9 @@
 +use std::collections::HashSet;
  use std::pin::Pin;
  use std::sync::Arc;
-@@ -69,6 +75,100 @@
+ use std::task::Context;
+@@ -68,11 +74,105 @@ impl Prompt {
+         model_info: &ModelInfo,
      ) -> Vec<ResponseItem> {
          let mut input = self.input.clone();
 +        if matches!(
@@ -152,9 +41,9 @@
 +        }
          normalize_image_details(&mut input, model_info);
          input
-+    }
-+}
-+
+     }
+ }
+ 
 +// Keep the call and output in the same encoding. Physical item IDs belong to their original type.
 +fn reencode_exec_history(input: &mut [ResponseItem], function_exec: bool) {
 +    let is_exec = |name: &str, namespace: Option<&str>| {
@@ -235,11 +124,17 @@
 +            }
 +            _ => continue,
 +        };
-     }
- }
++    }
++}
++
+ pub(crate) fn provider_allows_service_tier(
+     provider: &ModelProviderInfo,
+     model: &ModelInfo,
+diff --git a/core/src/client_common_tests.rs b/core/src/client_common_tests.rs
+index 8732c10..9beafd7 100644
 --- a/core/src/client_common_tests.rs
 +++ b/core/src/client_common_tests.rs
-@@ -276,3 +276,192 @@
+@@ -276,3 +276,192 @@ fn serializes_flex_service_tier_when_set() {
          Some("flex")
      );
  }
@@ -432,3 +327,140 @@
 +    ));
 +    assert_eq!(roundtripped, original);
 +}
+diff --git a/core/src/tools/code_mode/execute_handler.rs b/core/src/tools/code_mode/execute_handler.rs
+index c156071..4bef285 100644
+--- a/core/src/tools/code_mode/execute_handler.rs
++++ b/core/src/tools/code_mode/execute_handler.rs
+@@ -2,6 +2,7 @@ use crate::function_tool::FunctionCallError;
+ use crate::tools::context::ToolInvocation;
+ use crate::tools::context::ToolPayload;
+ use crate::tools::context::boxed_tool_output;
++use crate::tools::handlers::parse_arguments;
+ use crate::tools::registry::CoreToolRuntime;
+ use crate::tools::registry::ToolExecutor;
+ use codex_prompts::ResolvedModelMessages;
+@@ -11,6 +12,7 @@ use std::borrow::Cow;
+ use std::sync::Arc;
+ 
+ use super::ExecContext;
++use super::ExecFunctionArgs;
+ use super::PUBLIC_TOOL_NAME;
+ use super::code_mode_schema_options;
+ use super::handle_runtime_response;
+@@ -218,8 +220,17 @@ impl CodeModeExecuteHandler {
+             PUBLIC_TOOL_NAME,
+             handler_span,
+         );
+-        let result = match payload {
+-            ToolPayload::Custom { input } if is_exec_tool_name(&tool_name) => self
++        let code = match payload {
++            ToolPayload::Custom { input } if is_exec_tool_name(&tool_name) => Ok(input),
++            ToolPayload::Function { arguments } if is_exec_tool_name(&tool_name) => {
++                parse_arguments::<ExecFunctionArgs>(&arguments).map(|args| args.code)
++            }
++            _ => Err(FunctionCallError::RespondToModel(format!(
++                "invalid {PUBLIC_TOOL_NAME} tool input"
++            ))),
++        };
++        let result = match code {
++            Ok(input) => self
+                 .execute(
+                     session,
+                     step_context,
+@@ -230,9 +241,7 @@ impl CodeModeExecuteHandler {
+                 )
+                 .await
+                 .map(boxed_tool_output),
+-            _ => Err(FunctionCallError::RespondToModel(format!(
+-                "{PUBLIC_TOOL_NAME} expects raw JavaScript source text"
+-            ))),
++            Err(error) => Err(error),
+         };
+         telemetry.finish(
+             result
+@@ -245,6 +254,10 @@ impl CodeModeExecuteHandler {
+ 
+ impl CoreToolRuntime for CodeModeExecuteHandler {
+     fn matches_kind(&self, payload: &ToolPayload) -> bool {
+-        matches!(payload, ToolPayload::Custom { .. })
++        matches!(
++            (&self.spec, payload),
++            (ToolSpec::Freeform(_), ToolPayload::Custom { .. })
++                | (ToolSpec::Function(_), ToolPayload::Function { .. })
++        )
+     }
+ }
+diff --git a/core/src/tools/code_mode/execute_spec.rs b/core/src/tools/code_mode/execute_spec.rs
+index 7843412..5797d74 100644
+--- a/core/src/tools/code_mode/execute_spec.rs
++++ b/core/src/tools/code_mode/execute_spec.rs
+@@ -1,6 +1,38 @@
++use codex_protocol::openai_models::ModelInfo;
+ use codex_tools::FreeformTool;
+ use codex_tools::FreeformToolFormat;
++use codex_tools::JsonSchema;
++use codex_tools::ResponsesApiTool;
+ use codex_tools::ToolSpec;
++use std::collections::BTreeMap;
++
++#[derive(serde::Deserialize)]
++#[serde(deny_unknown_fields)]
++pub(crate) struct ExecFunctionArgs {
++    pub(crate) code: String,
++}
++
++pub(crate) fn uses_function_exec(model: &ModelInfo) -> bool {
++    model
++        .experimental_supported_tools
++        .iter()
++        .any(|tool| tool == "exec_function")
++}
++
++pub(crate) fn create_function_exec_tool(description: String) -> ToolSpec {
++    ToolSpec::Function(ResponsesApiTool {
++        name: codex_code_mode::PUBLIC_TOOL_NAME.to_string(),
++        description: format!("Pass the JavaScript source in the code argument.\n\n{description}"),
++        strict: true,
++        defer_loading: None,
++        parameters: JsonSchema::object(
++            BTreeMap::from([("code".to_string(), JsonSchema::string(None))]),
++            Some(vec!["code".to_string()]),
++            Some(false.into()),
++        ),
++        output_schema: None,
++    })
++}
+ 
+ pub(crate) fn create_code_mode_tool(description: String) -> ToolSpec {
+     const CODE_MODE_FREEFORM_GRAMMAR: &str = r#"
+diff --git a/core/src/tools/code_mode/mod.rs b/core/src/tools/code_mode/mod.rs
+index f30c092..280a4eb 100644
+--- a/core/src/tools/code_mode/mod.rs
++++ b/core/src/tools/code_mode/mod.rs
+@@ -57,6 +57,9 @@ use delegate::CodeModeCellDelegate;
+ use delegate::CodeModeDispatchBroker;
+ use delegate::CodeModeDispatchWorker;
+ pub(crate) use execute_handler::CodeModeExecuteHandler;
++pub(crate) use execute_spec::ExecFunctionArgs;
++pub(crate) use execute_spec::create_function_exec_tool;
++pub(crate) use execute_spec::uses_function_exec;
+ use output::CodeModeToolOutput;
+ use response_adapter::into_function_call_output_content_items;
+ pub(crate) use tool_definitions::code_mode_schema_options;
+diff --git a/core/src/tools/spec_plan.rs b/core/src/tools/spec_plan.rs
+index cf59a01..ca54631 100644
+--- a/core/src/tools/spec_plan.rs
++++ b/core/src/tools/spec_plan.rs
+@@ -1343,7 +1343,11 @@ fn register_code_mode_executors(
+         );
+     let exec_definitions = incremental_exec_enabled.then(|| Arc::new(exec_definitions));
+     let execute_handler = CodeModeExecuteHandler::new(
+-        create_code_mode_tool(exec_description),
++        if crate::tools::code_mode::uses_function_exec(model_info) {
++            crate::tools::code_mode::create_function_exec_tool(exec_description)
++        } else {
++            create_code_mode_tool(exec_description)
++        },
+         code_mode_nested_tool_specs,
+         catalog_format,
+     );

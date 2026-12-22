@@ -235,15 +235,15 @@ function useWorkspaceResizeComposer(react, eligible) {
   return eligible && ready;
 }
 
-function pinMainStyleProperties(assets, chromiumVersion) {
-  // Chromium 158 reregisters all declared properties and invalidates document styles when layers change order.
-  if (chromiumVersion !== "158.0.8127.89") return;
-  const filename = path.join(assets, "c3db79ed303e.css");
+function pinMainStyleProperties(assets) {
+  // The exact stylesheet hash and definition count below are the compatibility gate.
+  // Chromium versions can change without invalidating this content-addressed contract.
+  const filename = path.join(assets, "6b01a35fad9b.css");
   if (!fs.existsSync(filename)) return;
   const source = fs.readFileSync(filename, "utf8");
   // These definitions are unconditional, top-level, and unique across the bundled app stylesheets.
   if (createHash("sha256").update(source).digest("hex") !==
-      "203b3c27ee053e2e42bdfc2b52526e7f1727e62dbf3934c33f0e3c9dde125f5b") return;
+      "d562dcb3f307904b0d6820b670692f6756c6e7218b08ccf1a6deb3543fd96403") return;
 
   const renderer = path.join(assets, "..", "..");
   const documents = ["index.html", "detached-window.html"].map((file) => {
@@ -260,7 +260,7 @@ function pinMainStyleProperties(assets, chromiumVersion) {
       definitions.push({ name, syntax, inherits: inherits === "true", initialValue });
       return "";
     });
-  if (definitions.length !== 113) return;
+  if (definitions.length !== 119) return;
 
   const script = "workspace-style-properties.js";
   fs.writeFileSync(path.join(renderer, "assets", script),
@@ -273,13 +273,17 @@ function pinMainStyleProperties(assets, chromiumVersion) {
 
 const assets = process.argv[2];
 
+// Keep this independent from the minified resize anchors below. A changed anchor
+// must not disable the content-addressed registered-property compatibility fix.
+pinMainStyleProperties(assets);
+
 const patches = [
   {
     label: "viewport-anchored thread footer",
     edits: [
       [
-        ')}):null]}),"compact"===tv?null:rJ]}),"compact"===tv?rJ:null,rY&&null!=rQ&&',
-        ')}):null]})]}),rJ,rY&&null!=rQ&&',
+        ')}):null]}),"compact"===tI?null:nw]}),"compact"===tI?nw:null,nh&&null!=ng&&',
+        ')}):null]})]}),nw,nh&&null!=ng&&',
       ],
     ],
   },
@@ -287,15 +291,15 @@ const patches = [
     label: "virtualized turn measurements",
     edits: [
       [
-        't.size>0&&nv(t,!0,n?"controller":"measured"),r&&nc(),l&&np(),nh(),(r||l)&&tM?.()',
+        't.size>0&&n3(t,!0,n?"controller":"measured"),r&&nW(),l&&n2(),nZ(),(r||l)&&t0?.()',
         [
           "if (t.size > 0) {",
           // The observer writes measured heights immediately. Let React batch the resulting range update.
           "  const defer = window.__codexWorkspaceResizeGesture?.preview &&",
-          '    tR.getScrollElement()?.classList.contains("thread-scroll-container");',
-          '  nv(t, !defer, n ? "controller" : "measured");',
+          '    tX.getScrollElement()?.classList.contains("thread-scroll-container");',
+          '  n3(t, !defer, n ? "controller" : "measured");',
           "}",
-          "r&&nc(),l&&np(),nh(),(r||l)&&tM?.()",
+          "r&&nW(),l&&n2(),nZ(),(r||l)&&t0?.()",
         ].join("\n"),
       ],
     ],
@@ -304,32 +308,32 @@ const patches = [
     label: "thread composer",
     edits: [
       [
-        'let tx=s.Fragment;function ty(e){',
-        `${useWorkspaceResizeComposer.toString()}\nlet tx=s.Fragment;function ty(e){`,
+        'function tb(e){let t,n,o,c,h,g,f,m,p,x=(0,r.c)(69),{clientThreadId:C,conversationId:j,chatTitle:b',
+        `${useWorkspaceResizeComposer.toString()}\nfunction tb(e){let t,n,o,c,h,g,f,m,p,x=(0,r.c)(69),{clientThreadId:C,conversationId:j,chatTitle:b`,
       ],
       [
-        'let eR=(0,i._U)(null==L&&N&&!K?eh.hL:null,a),eD=O??e3.o,',
-        'const retainResizeComposer=useWorkspaceResizeComposer(s,null==L&&N&&!K&&null!=M&&em&&eu!=null&&eu.tabType.allowFullWidth!==!1&&eu.tabType.showComposerInFullWidth?.(eu.props)!==!1);let eR=(0,i._U)(null==L&&N&&!K?eh.hL:null,a),eD=O??e3.o,',
+        'let ed=(0,i.No)((0,a.WT)(null==T&&k&&!E?ep.hL:null,o)),ec=I??e2.o,',
+        'const retainResizeComposer=useWorkspaceResizeComposer(d,!$&&null==T&&k&&!E&&null!=j&&z);let ed=(0,i.No)((0,a.WT)(null==T&&k&&!E?ep.hL:null,o)),ec=I??e2.o,',
       ],
       [
-        'E,T,P=(0,r.c)(99),{clientThreadId:k,conversationId:M,chatTitle:R',
-        'E,T,P=(0,r.c)(100),{clientThreadId:k,conversationId:M,chatTitle:R',
+        'x=(0,r.c)(69),{clientThreadId:C,conversationId:j,chatTitle:b',
+        'x=(0,r.c)(70),{clientThreadId:C,conversationId:j,chatTitle:b',
       ],
       [
-        'P[38]!==ep?(v=null!=L?L({showComposer:',
-        'P[38]!==ep||P[99]!==retainResizeComposer?(v=null!=L?L({showComposer:',
+        'x[40]!==er||x[41]!==el||x[42]!==Z?(m=e=>null!=T?T({showComposer:',
+        'x[40]!==er||x[41]!==el||x[42]!==Z||x[69]!==retainResizeComposer?(m=e=>null!=T?T({showComposer:',
       ],
       [
-        'renderComposerOverlay:N&&(eS||eR)&&!K?e=>(0,l.jsx)(en.Y,{mode:eS?"visible":"hidden",',
-        'renderComposerOverlay:N&&(eS||eR||retainResizeComposer)&&!K?(e,{isReadOnly})=>isReadOnly?(retainResizeComposer?(0,l.jsx)("span",{hidden:!0,"data-codex-resize-composer":"read-only"}):null):(0,l.jsx)(en.Y,{mode:eS||retainResizeComposer?"visible":"hidden",',
+        'renderComposerOverlay:k&&(er||ed)&&!N?e=>(0,l.jsx)(ei.Y,{mode:er?"visible":"hidden",',
+        'renderComposerOverlay:k&&(er||ed||retainResizeComposer)&&!N?(e,{isReadOnly})=>isReadOnly?(retainResizeComposer?(0,l.jsx)("span",{hidden:!0,"data-codex-resize-composer":"read-only"}):null):(0,l.jsx)(ei.Y,{mode:er||retainResizeComposer?"visible":"hidden",',
       ],
       [
-        'resumeState:e,renderComposer:eD,onNewChat:F',
-        'resumeState:e,renderComposer:retainResizeComposer?(...args)=>(0,l.jsx)("div",{className:"contents","data-codex-resize-composer":eS?"native":"preview",children:eD(...args)}):eD,onNewChat:F',
+        'resumeState:e,renderComposer:ec,onNewChat:A',
+        'resumeState:e,renderComposer:retainResizeComposer?(...args)=>(0,l.jsx)("div",{className:"contents","data-codex-resize-composer":er?"native":"preview",children:ec(...args)}):ec,onNewChat:A',
       ],
       [
-        'P[37]=eC,P[38]=ep,P[39]=v):v=P[39]',
-        'P[37]=eC,P[38]=ep,P[39]=v,P[99]=retainResizeComposer):v=P[39]',
+        'x[40]=er,x[41]=el,x[42]=Z,x[43]=m):m=x[43]',
+        'x[40]=er,x[41]=el,x[42]=Z,x[43]=m,x[69]=retainResizeComposer):m=x[43]',
       ],
     ],
   },
@@ -337,24 +341,24 @@ const patches = [
     label: "workspace pane",
     edits: [
       [
-        'allowPointerOverflow:!0,ariaLabel:en.formatMessage({id:"codex.appShell.resizeWorkspacePanes"',
-        'allowPointerOverflow:!0,workspaceResizeHandle:!0,getWorkspaceResizeLimits:Z&&!eS?()=>({minimum:(0,x.B7)(320),fullWidth:et.get(ne)&&!et.get(y.eN)&&et.get(w.It.activeTab$)?.tabType.allowFullWidth!==!1?J.get()-(0,x.B7)(320):Infinity,isFullWidth:()=>et.get(y.kF)}):void 0,ariaLabel:en.formatMessage({id:"codex.appShell.resizeWorkspacePanes"',
+        'allowPointerOverflow:!0,ariaLabel:Y.formatMessage({id:"codex.appShell.resizeWorkspacePanes"',
+        'allowPointerOverflow:!0,workspaceResizeHandle:!0,getWorkspaceResizeLimits:H&&!eh?()=>({minimum:(0,O.B7)(320),fullWidth:X.get(tK.dX)&&!X.get(c.eN)&&X.get(ep.It.activeTab$)?.tabType.allowFullWidth!==!1?V.get()-(0,O.B7)(320):Infinity,isFullWidth:()=>X.get(c.kF)}):void 0,ariaLabel:Y.formatMessage({id:"codex.appShell.resizeWorkspacePanes"',
       ],
       [
-        'maximumSize:eE,minimumSize:320,hitArea:"after",layer:"document"',
-        'maximumSize:eE,minimumSize:320,hitArea:"centered",layer:"document"',
+        'minimumSize:320,hitArea:"after",layer:"document"',
+        'minimumSize:320,hitArea:"centered",layer:"document"',
       ],
       [
-        'T=e=>tk?tj?"0px":`calc(${e}px + ${tU})`:"auto"',
-        'T=e=>tk?tj?"0px":`calc(var(--codex-workspace-resize-titlebar-width, ${e}px) + ${tU})`:"auto"',
+        'T=e=>tA?e_?"0px":`calc(${e}px + ${tz})`:"auto"',
+        'T=e=>tA?e_?"0px":`calc(var(--codex-workspace-resize-titlebar-width, ${e}px) + ${tz})`:"auto"',
       ],
       [
-        'E=e=>tk&&tj&&e_?`max(0px, calc(${e}px + ${tU} - ${tW.get()}))`:`calc(${e}px + ${tU})`',
-        'E=e=>tk&&tj&&e_?`max(0px, calc(${e}px + ${tU} - ${tW.get()}))`:tk&&!tj?`calc(var(--codex-workspace-resize-titlebar-width, ${e}px) + ${tU})`:`calc(${e}px + ${tU})`',
+        'P=()=>{let e=(eq?ek:eV).get();return tA&&e_&&e$?`max(0px, calc(${e}px + ${tz} - ${tO.get()}))`:`calc(${e}px + ${tz})`}',
+        'P=()=>{let e=(eq?ek:eV).get();return tA&&e_&&e$?`max(0px, calc(${e}px + ${tz} - ${tO.get()}))`:tA&&!e_?`calc(var(--codex-workspace-resize-titlebar-width, ${e}px) + ${tz})`:`calc(${e}px + ${tz})`}',
       ],
       [
-        'function ej(e){return`${e}px`}function eC',
-        'function ej(e){return`var(--codex-workspace-resize-titlebar-width, ${e}px)`}function eC',
+        'function el(e){return`${e}px`}function ea',
+        'function el(e){return`var(--codex-workspace-resize-titlebar-width, ${e}px)`}function ea',
       ],
     ],
   },
@@ -362,12 +366,8 @@ const patches = [
     label: "left sidebar resize",
     edits: [
       [
-        'extendIntoToolbar:!E,hitArea:"outside",getCurrentSize:',
-        'extendIntoToolbar:!E,hitArea:"centered",workspaceResizeHandle:!0,getCurrentSize:',
-      ],
-      [
-        'defaultSize:340,getCurrentSize:()=>f.get(),indicator:_',
-        'defaultSize:340,workspaceResizeHandle:!0,getCurrentSize:()=>f.get(),indicator:_',
+        'extendIntoToolbar:!w&&!C,hitArea:"outside",pointerHoverDelay:150,getCurrentSize:',
+        'extendIntoToolbar:!w&&!C,hitArea:"centered",pointerHoverDelay:150,workspaceResizeHandle:!0,getCurrentSize:',
       ],
     ],
   },
@@ -375,48 +375,48 @@ const patches = [
     label: "pane resize gesture",
     edits: [
       [
-        'function c(e){let t,n,a,l,d,c,m,g,_,v,y=(0,i.c)(60),{allowPointerOverflow',
-        `${prepareOffscreenMarkdown.toString()}\n${createWorkspaceResizePreview.toString()}\n${resizeWorkspace.toString()}\n${endWorkspaceResize.toString()}\n${isWorkspaceDragMove.toString()}\nfunction c(e){let t,n,a,l,d,c,m,g,_,v,y=(0,i.c)(62),{allowPointerOverflow`,
+        'function p(e){let t,n,o,s,u,h,f,p,y,w,b=(0,a.c)(61),{allowPointerOverflow',
+        `${prepareOffscreenMarkdown.toString()}\n${createWorkspaceResizePreview.toString()}\n${resizeWorkspace.toString()}\n${endWorkspaceResize.toString()}\n${isWorkspaceDragMove.toString()}\nfunction p(e){let t,n,o,s,u,h,f,p,y,w,b=(0,a.c)(63),{allowPointerOverflow`,
       ],
       [
-        't=()=>()=>Z.current?.cancel(),n=[]',
-        't=()=>()=>{X.current?.preview?.finish();endWorkspaceResize(X.current);Z.current?.cancel()},n=[]',
+        't=()=>()=>ee.current?.cancel(),n=[]',
+        't=()=>()=>{J.current?.preview?.finish();endWorkspaceResize(J.current);ee.current?.cancel()},n=[]',
       ],
       [
-        'F?void 0:k),G(n.lastSize),null==n.firstMove',
-        'F?void 0:k),null==n.workspaceLimits?G(n.lastSize):resizeWorkspace(n,N,k,G),null==n.firstMove',
+        'O?void 0:U),D(n.lastSize),null==n.firstMove',
+        'O?void 0:U),null==n.workspaceLimits?D(n.lastSize):resizeWorkspace(n,L,U,D),null==n.firstMove',
       ],
       [
-        'let n=X.current;if(null==n||n.pointerId!==t.pointerId)return;t.preventDefault();let r=e(t);',
-        'let n=X.current;if(null==n||!isWorkspaceDragMove(n,t))return;t.preventDefault();let r=e(t);',
+        'let n=J.current;if(null==n||n.pointerId!==t.pointerId)return;t.preventDefault();let r=e(t);',
+        'let n=J.current;if(null==n||!isWorkspaceDragMove(n,t))return;t.preventDefault();let r=e(t);',
       ],
       [
-        'X.current=null,e.didMove&&D?.(e.lastSize)',
-        'X.current=null,e.preview&&(e.preview.finish(),e.didMove&&G(e.lastSize)),endWorkspaceResize(e),e.didMove&&D?.(e.lastSize)',
+        'J.current=null,e.didMove&&$?.(e.lastSize)',
+        'J.current=null,e.preview&&(e.preview.finish(),e.didMove&&D(e.lastSize)),endWorkspaceResize(e),e.didMove&&$?.(e.lastSize)',
       ],
       [
-        'F?void 0:k),G(r.lastSize)),null!=Z.current',
-        'F?void 0:k),r.preview?.finish(),r.preview=void 0,G(r.lastSize)),null!=Z.current',
+        'O?void 0:U),D(r.lastSize)),null!=ee.current',
+        'O?void 0:U),r.preview?.finish(),r.preview=void 0,D(r.lastSize)),null!=ee.current',
       ],
       [
-        'let J="left"===j||"right"===j,ee=null!=E&&null!=N&&null!=k;',
-        'const {getWorkspaceResizeLimits,workspaceResizeHandle}=e;let J="left"===j||"right"===j,ee=null!=E&&null!=N&&null!=k;',
+        'let et="x"===d[G].axis,en=null!=x&&null!=L&&null!=U;',
+        'const {getWorkspaceResizeLimits,workspaceResizeHandle}=e;let et="x"===d[G].axis,en=null!=x&&null!=L&&null!=U;',
       ],
       [
-        'y[18]!==M||y[19]!==z?(d=e=>',
-        'y[18]!==M||y[19]!==z||y[60]!==getWorkspaceResizeLimits||y[61]!==workspaceResizeHandle?(d=e=>',
+        'b[16]!==M||b[17]!==_||b[18]!==N||b[19]!==Z?(u=e=>',
+        'b[16]!==M||b[17]!==_||b[18]!==N||b[19]!==Z||b[61]!==getWorkspaceResizeLimits||b[62]!==workspaceResizeHandle?(u=e=>',
       ],
       [
         'lastSize:t,pointerId:e.pointerId,startPointer:',
         'lastSize:t,workspaceLimits:getWorkspaceResizeLimits?.(),workspaceMouseDrag:workspaceResizeHandle&&e.pointerType==="mouse",pointerId:e.pointerId,startPointer:',
       ],
       [
-        'startSize:t},Q(!0),M?.(!0),null!=x)',
-        'startSize:t},null!=X.current.workspaceLimits&&(window.__codexWorkspaceResizeGesture=X.current),Q(!0),M?.(!0),null!=x)',
+        'startSize:t},X(!0),N?.(!0),null!=_)',
+        'startSize:t},null!=J.current.workspaceLimits&&(window.__codexWorkspaceResizeGesture=J.current),X(!0),N?.(!0),null!=_)',
       ],
       [
-        '},y[16]=S,y[17]=x,y[18]=M,y[19]=z,y[20]=d)',
-        '},y[16]=S,y[17]=x,y[18]=M,y[19]=z,y[20]=d,y[60]=getWorkspaceResizeLimits,y[61]=workspaceResizeHandle)',
+        '},b[16]=M,b[17]=_,b[18]=N,b[19]=Z,b[20]=u)',
+        '},b[16]=M,b[17]=_,b[18]=N,b[19]=Z,b[20]=u,b[61]=getWorkspaceResizeLimits,b[62]=workspaceResizeHandle)',
       ],
     ],
   },
@@ -424,49 +424,52 @@ const patches = [
     label: "startup prefetch",
     edits: [
       [
-        'function H(){let e,t,n,a=(0,d.c)(5),[r,s]=(0,h.useState)(1);',
-        `${scheduleStartupPrefetch.toString()}\nfunction H(){let e,t,n,a=(0,d.c)(5),[r,s]=(0,h.useState)(0);`,
+        'function ea(){let e,t,n,a=(0,d.c)(5),[r,l]=(0,h.useState)(1);',
+        `${scheduleStartupPrefetch.toString()}\nfunction ea(){let e,t,n,a=(0,d.c)(5),[r,l]=(0,h.useState)(0);`,
       ],
       [
-        'e=()=>{let e;if(!(r>=6))return(()=>{let t=window.requestIdleCallback?.bind(window),n=window.cancelIdleCallback?.bind(window);if(t&&n){let a=t(()=>{s(r+1)},{timeout:2e3});e=()=>{n(a)};return}let a=globalThis.setTimeout(()=>{s(r+1)},0);e=()=>{globalThis.clearTimeout(a)}})(),()=>{e?.()}}',
-        'e=()=>r<6?scheduleStartupPrefetch(()=>s(r+1)):void 0',
+        'e=()=>{let e;if(!(r>=6))return(()=>{let t=window.requestIdleCallback?.bind(window),n=window.cancelIdleCallback?.bind(window);if(t&&n){let a=t(()=>{l(r+1)},{timeout:2e3});e=()=>{n(a)};return}let a=globalThis.setTimeout(()=>{l(r+1)},0);e=()=>{globalThis.clearTimeout(a)}})(),()=>{e?.()}}',
+        'e=()=>r<6?scheduleStartupPrefetch(()=>l(r+1)):void 0',
       ],
       [
-        'a[3]!==r?(n=(0,i.jsx)(V,{stage:r})',
-        'a[3]!==r?(n=r===0?null:(0,i.jsx)(V,{stage:r})',
+        'a[3]!==r?(n=(0,i.jsx)(ee,{stage:r})',
+        'a[3]!==r?(n=r===0?null:(0,i.jsx)(ee,{stage:r})',
       ],
     ],
   },
 ];
 
+const patchedSources = new Map();
 for (const file of fs.readdirSync(assets)) {
   if (!file.endsWith(".js")) continue;
   const filename = path.join(assets, file);
-  const source = fs.readFileSync(filename, "utf8");
+  let source = fs.readFileSync(filename, "utf8");
+  let changed = false;
   for (const patch of patches) {
     if (!source.includes(patch.edits[0][0])) continue;
     if (patch.filename || patch.edits.some(([anchor]) => source.split(anchor).length !== 2)) {
-      console.warn(`Skipping workspace resize optimization: changed ${patch.label} contract`);
-      process.exit(0);
+      throw new Error(`workspace resize optimization: changed ${patch.label} contract`);
     }
     patch.filename = filename;
-    patch.source = patch.edits.reduce((result, [anchor, replacement]) =>
+    source = patch.edits.reduce((result, [anchor, replacement]) =>
       result.replace(anchor, () => replacement), source);
+    changed = true;
   }
+  if (changed) patchedSources.set(filename, source);
 }
 
 const missing = patches.find((patch) => !patch.filename);
 if (missing) {
-  console.warn(`Skipping workspace resize optimization: missing ${missing.label}`);
-} else {
+  throw new Error(`workspace resize optimization: missing ${missing.label}`);
+}
+{
   const index = path.join(assets, "..", "..", "index.html");
   const link = '<link rel="stylesheet" href="/assets/workspace-resize.css">';
   const html = fs.readFileSync(index, "utf8");
   if (html.split("</head>").length !== 2) {
-    console.warn("Skipping workspace resize optimization: changed renderer document");
-    process.exit(0);
+    throw new Error("workspace resize optimization: changed renderer document");
   }
-  for (const { filename, source } of patches) fs.writeFileSync(filename, source);
+  for (const [filename, source] of patchedSources) fs.writeFileSync(filename, source);
   fs.writeFileSync(index, html.replace("</head>", link + "</head>"));
   fs.writeFileSync(path.join(assets, "..", "workspace-resize.css"), `
 [data-request-input-activity-root]:has(> div [data-thread-scroll-footer]:focus-within)
@@ -506,5 +509,4 @@ aside.app-shell-left-panel [role="separator"][aria-orientation="vertical"] {
   interactivity: inert;
 }
 `);
-  pinMainStyleProperties(assets, process.argv[3]);
 }

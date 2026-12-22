@@ -129,7 +129,7 @@ let
       effective_context_window_percent = 95;
       experimental_supported_tools = experimentalTools;
       input_modalities = inputModalities;
-      supports_search_tool = false;
+      supports_search_tool = true;
       use_responses_lite = false;
       tool_mode = "code_mode_only";
     }
@@ -186,11 +186,15 @@ let
       provider = "minimax";
       basePriority = 200;
       baseInstructions = "You are Codex, a coding agent based on MiniMax.";
+      # The provider accepts the Code Mode executor and tool discovery as functions.
+      experimentalTools = [ "exec_function" ];
     };
     xiaomi = {
       provider = "xiaomi-token-plan-cn";
       basePriority = 300;
       baseInstructions = "You are MiMo, an AI assistant developed by Xiaomi.";
+      # The provider accepts the Code Mode executor and tool discovery as functions.
+      experimentalTools = [ "exec_function" ];
     };
   };
 
@@ -226,9 +230,24 @@ let
   # GPT / OpenAI 模型：直接用 **Codex 自带的官方目录**（codex-rs/models-manager/models.json）。
   # 参数（context_window、reasoning levels、service tiers、prefer_websockets、
   # auto_compact_token_limit、comp_hash 等）全部是官方值，随 codex 包版本自动更新，
-  # 本仓库不再手写维护 GPT 列表。
+  # 本仓库不再手写维护 GPT 列表。唯一例外是所有 GPT 模型的 context_window：对齐
+  # gpt-6.1-sol 的 500k；官方 max_context_window 高于 500k 时保持原值，低于 500k
+  # 时同步抬到 500k，避免默认窗口大于上限。
   codexBundledModels =
-    (builtins.fromJSON (builtins.readFile "${pkgs.master.codex.src}/codex-rs/models-manager/models.json")).models;
+    let
+      officialModels =
+        (builtins.fromJSON (builtins.readFile "${pkgs.master.codex.src}/codex-rs/models-manager/models.json")).models;
+      gptContextWindow = 500000;
+    in
+    map
+      (model:
+        if lib.hasPrefix "gpt-" model.slug
+        then model // {
+          context_window = gptContextWindow;
+          max_context_window = lib.max (model.max_context_window or 0) gptContextWindow;
+        }
+        else model)
+      officialModels;
   # Sub2API 侧仍暴露 `gpt-5.6` 这个别名（官方目录只有 gpt-5.6-sol）：从官方条目派生
   # 一条，参数随之更新，无需单独维护。
   sub2apiGptAlias =
@@ -263,13 +282,15 @@ let
   deepseekOfficialCatalog =
     let m = builtins.fromJSON (builtins.readFile ./deepseek-official-models.json);
     in assert builtins.length m.models == 2;
-    pkgs.writeText "codex-deepseek-official-models.json" (builtins.readFile ./deepseek-official-models.json);
+    pkgs.writeText "codex-deepseek-official-models.json" (builtins.toJSON {
+      models = map (model: model // { supports_search_tool = true; }) m.models;
+    });
   proxyCatalog = pkgs.runCommand "codex-model-catalog-proxy.json" {
     # 官方目录必须仍是两个模型（形状变了要在同步时一并更新断言）
     nativeBuildInputs = [ pkgs.jq ];
   } ''
     ${pkgs.jq}/bin/jq --slurpfile official ${deepseekOfficialCatalog} \
-      '.models = ([.models[] | select((.slug | startswith("deepseek-")) | not)] + $official[0].models)' \
+      '.models = ([.models[] | select((.slug | ascii_downcase | startswith("deepseek-")) | not)] + $official[0].models)' \
       ${proxyCatalogBase} > "$out"
   '';
   catalogs = {

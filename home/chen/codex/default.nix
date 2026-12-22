@@ -31,7 +31,7 @@ let
   # 及其 browser/scripts/browser-service.mjs），只缺社区版专属的
   # mcp-helper-reaper hook —— desktop-hooks.nix 检测到脚本不存在会自动跳过。
   # 范围沿用原社区版的 x86_64-only（codexDesktopEnabled）。
-  chatgptPackage = import ./chatgpt-dreamskin.nix { inherit pkgs; };
+  chatgptPackage = pkgs.master.chatgpt;
   codexDesktopEnabled = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
 
   codexDesktopResources = "${chatgptPackage}/lib/chatgpt/resources";

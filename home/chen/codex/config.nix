@@ -49,10 +49,8 @@ let
 
   staticConfig = {
     model_provider = "ChenIdeaCentre";
-    # 不写 model / review_model：codex 会从生效目录里按 priority 升序取第一个
-    # visibility = "list" 的模型作为默认（当前是官方目录排第一的 gpt-6.2-sol），
-    # review_model 缺省回退到当前生效模型。默认模型因此随 codex 官方目录自动更新，
-    # 本仓库不再手写模型名。
+    model = "gpt-6.3-astra";
+    # review_model 缺省回退到当前生效模型，因此这里只需固定用户选择的默认模型。
     model_catalog_json = catalogs.proxy;
     # 不再静态覆盖 model_context_window / model_supports_reasoning_summaries：
     # GPT 条目现在来自 Codex 官方目录（见 catalog.nix 的 codexBundledModels），
@@ -93,7 +91,7 @@ let
       autoArchiveAfterDays = 30;
       "default-workspace-full-view" = true;
       "show-context-window-usage" = true;
-      "enabled-reasoning-efforts" = [ "low" "medium" "high" "xhigh" "ultra" "max" "none" ];
+      "enabled-reasoning-efforts" = [ "low" "medium" "high" "xhigh" "ultra" "max" "persistent" "none" ];
       "browser-show-full-url" = true;
       "external-agent-import-sync-enabled" = true;
       "notifications-turn-mode" = "always";

@@ -5,9 +5,9 @@ const test = require("node:test");
 const { patchDurableLogin } = require("../durable-login-patch");
 
 const fixture = `
-  const bQ = { e4: message => ({ code: "connection-failed", message }) };
-  const bx = { Wp: class extends Error {} };
-  const Ru = { code: "login-required" };
+  const tp = { e4: message => ({ code: "connection-failed", message }) };
+  const e6 = { Wp: class extends Error {} };
+  const uY = { code: "login-required" };
   return class Connection {
     constructor(hostId) {
       this.options = { hostId };
@@ -21,13 +21,15 @@ const fixture = `
     isSshAuthenticationPaused() { return false; }
     connect() { this.attempts++; }
     start(r) {
-      try {
-        const a = Error(r);
-        let s=(0,bQ.e4)(r);throw a instanceof bx.Wp, this.connectionError = s, a;
-      } catch (e) {
-        const h = { connection: this };
-        if(!h.connection.isSshAuthenticationPaused())throw e;
-      }
+      const o = Error(r);
+      let s=(0,tp.e4)(r);throw o instanceof e6.Wp, this.connectionError = s, o;
+    }
+    finishConnectionAttemptAsError() { return this; }
+    scheduleReconnect() { this.reconnectSchedules = (this.reconnectSchedules || 0) + 1; }
+    ensureReady() {
+      const e = Error("connection failed");
+      if(this.connectionError?.code==="restart-required")throw this.finishConnectionAttemptAsError("restart_requires_user_action"),e;
+      throw this.scheduleReconnect(), e;
     }
     refresh(t) {
       const i = t != null && !t.aborted && this.hostedLogin.confirmation !== t;
@@ -37,13 +39,26 @@ const fixture = `
   };
 `;
 
+test("legacy durable patch is upgraded with the login-required state", () => {
+  const legacy = `
+    const missingDurableToken = this.options.hostId === "durable";
+    if(this.connectionError?.code==="restart-required")throw this.finishConnectionAttemptAsError("restart_requires_user_action"),e;
+    const reconnectAfterSignIn = i && this.hostedLogin.missingToken === true;
+  `;
+  const upgraded = patchDurableLogin(legacy);
+  assert.match(upgraded, /finishConnectionAttemptAsError\("login_required"\)/u);
+  assert.equal(patchDurableLogin(upgraded), upgraded);
+});
+
 test("durable host survives missing credentials and reconnects once after confirmed login", () => {
   const Connection = new Function(patchDurableLogin(fixture))();
   const host = new Connection("durable");
-  host.start("Sign in to ChatGPT to start a durable thread.");
+  assert.throws(() => host.start("Sign in to ChatGPT to start a durable thread."), /Sign in/);
   assert.equal(host.getConnectionError().code, "login-required");
   assert.equal(host.hostedLogin.handshakeDenied, true);
   assert.equal(host.recovery, false);
+  assert.throws(() => host.ensureReady(), /connection failed/);
+  assert.equal(host.reconnectSchedules || 0, 0);
 
   host.refresh(undefined);
   host.refresh({ aborted: true });
@@ -59,6 +74,8 @@ test("durable host survives missing credentials and reconnects once after confir
   assert.throws(() => other.start("Sign in to ChatGPT to start a durable thread."), /Sign in/);
   assert.throws(() => host.start("Network timeout"), /Network timeout/);
   assert.equal(host.getConnectionError().code, "connection-failed");
+  assert.throws(() => host.ensureReady(), /connection failed/);
+  assert.equal(host.reconnectSchedules, 1);
 });
 
 function deferred() {
@@ -76,10 +93,18 @@ function loadConnectionClass(source) {
   const methodIndex = source.indexOf(method);
   assert.notEqual(methodIndex, -1, "real bundle contains the transport connection method");
   const classStart = source.lastIndexOf("class ", methodIndex);
-  const classEnd = source.indexOf("}class ", methodIndex);
   assert.notEqual(classStart, -1);
-  assert.notEqual(classEnd, -1);
-  const declaration = source.slice(classStart, classEnd + 1);
+  let declaration;
+  for (let end = source.indexOf("{", classStart) + 1; end < source.length; end++) {
+    if (source[end] !== "}") continue;
+    const candidate = source.slice(classStart, end + 1);
+    try {
+      new Function(`return (${candidate})`);
+      declaration = candidate;
+      break;
+    } catch {}
+  }
+  assert.ok(declaration, "real bundle contains a complete connection class");
   assert.match(declaration, /async ensureReady\(\)/);
   assert.match(declaration, /refreshTransportAuthentication\(e,t\)/);
 
@@ -92,21 +117,20 @@ function loadConnectionClass(source) {
   class SshError extends Error {}
   class RemoteClosedError extends Error {}
   const dependencies = {
-    bK: deferred,
-    R9: ({ request }) => request(),
-    bQ: {
+    th: { u: deferred },
+    u4: ({ request }) => request(),
+    tp: {
       e4: message => ({ code: "connection-failed", message }),
       qc: "remote restart probe",
     },
-    bx: {
+    e6: {
       Wp: SshError,
       K7: () => "test-connection",
       vj: { Closing: 2 },
     },
-    Ru: { code: "login-required" },
-    k2: TransportError,
-    nW: { rs: () => false },
-    Rd: RemoteClosedError,
+    uY: { code: "login-required" },
+    cK: TransportError,
+    ta: { rs: () => false },
   };
   const names = Object.keys(dependencies);
   return new Function(...names, `return (${declaration});`)(
@@ -142,6 +166,7 @@ function createRealDurableHost(Connection, events) {
     connection: null,
     connectionState: "disconnected",
     connectionError: null,
+    connectionSnapshotHandlers: new Set(),
     initializingPromise: null,
     initializationGeneration: 0,
     initialized: false,
@@ -190,7 +215,9 @@ test(
   { skip: !realBundle },
   async () => {
     const fs = require("node:fs");
-    const Connection = loadConnectionClass(fs.readFileSync(realBundle, "utf8"));
+    const Connection = loadConnectionClass(
+      patchDurableLogin(fs.readFileSync(realBundle, "utf8")),
+    );
     const events = {
       transportConnections: 0,
       transportDisposals: 0,
@@ -217,6 +244,7 @@ test(
     assert.equal(events.transportDisposals, 0);
     assert.equal(events.transportConnections, 1);
     assert.deepEqual(events.recoveryResults, [false, false]);
+    assert.equal(events.reconnectSchedules, 0);
 
     host.ensureReady = async () => {
       events.readyAttempts += 1;

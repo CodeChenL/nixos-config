@@ -2,6 +2,8 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
@@ -57,6 +59,16 @@ function loadResizeFunctions(document, HTMLElement, frames) {
     cancelAnimationFrame: id => frames.callbacks.delete(id),
   });
 }
+
+test("full-width layout does not mount a duplicate overlay composer", () => {
+  const source = fs.readFileSync(require.resolve("../workspace-resize-patch.js"), "utf8");
+  const edit = source.match(/'const retainResizeComposer=([^']+)'/);
+  assert.ok(edit);
+  const expression = edit[1].match(/useWorkspaceResizeComposer\(d,(.+)\);let ed=/)[1];
+  const evaluate = fullWidth => vm.runInNewContext(expression, { $: fullWidth, T: null, k: true, E: false, j: "thread", z: "host" });
+  assert.equal(evaluate(true), false);
+  assert.equal(evaluate(false), "host");
+});
 
 function createFixture() {
   const frames = { id: 0, callbacks: new Map() };
@@ -183,4 +195,60 @@ test("full-width handoff returns to one controlled split-width preview", () => {
   gesture.preview.finish();
   assert.equal(fixture.pane.style.inlineSize, "");
   assert.equal(fixture.content.hasAttribute("data-codex-resize-hide-thread-composer"), false);
+});
+
+
+function loadPinMainStyleProperties() {
+  const source = fs.readFileSync(require.resolve("../workspace-resize-patch.js"), "utf8");
+  const start = source.indexOf("function pinMainStyleProperties");
+  const end = source.indexOf("const assets = process.argv[2]", start);
+  assert.ok(start >= 0 && end > start);
+  return vm.runInNewContext(source.slice(start, end) + "\npinMainStyleProperties", {
+    fs,
+    path,
+    createHash: () => ({
+      update() { return this; },
+      digest: () => "d562dcb3f307904b0d6820b670692f6756c6e7218b08ccf1a6deb3543fd96403",
+    }),
+  });
+}
+
+test("style property pinning runs before minified resize anchor matching", () => {
+  const source = fs.readFileSync(require.resolve("../workspace-resize-patch.js"), "utf8");
+  const pinCall = source.indexOf("pinMainStyleProperties(assets);");
+  const patches = source.indexOf("const patches =");
+  assert.ok(pinCall >= 0 && patches > pinCall);
+});
+
+test("style property pinning is content addressed and ignores Chromium versions", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-style-pin-"));
+  try {
+    const renderer = path.join(root, "webview");
+    const assets = path.join(renderer, "assets", "async");
+    fs.mkdirSync(assets, { recursive: true });
+    const rules = Array.from({ length: 119 }, (_, index) =>
+      `@property --pin-${index}{syntax:"<length>";inherits:false;initial-value:0}`).join("");
+    const edgeFade = '@property --edge-fade-distance{syntax:"<length>";inherits:false;initial-value:1rem}';
+    const css = `${rules}${edgeFade}body{color:red}`;
+    fs.writeFileSync(path.join(assets, "6b01a35fad9b.css"), css);
+    for (const document of ["index.html", "detached-window.html"]) {
+      fs.writeFileSync(path.join(renderer, document), "<html><head></head><body></body></html>");
+    }
+
+    loadPinMainStyleProperties()(assets, "0.0.0");
+
+    const script = fs.readFileSync(path.join(renderer, "assets", "workspace-style-properties.js"), "utf8");
+    assert.match(script, /CSS\.registerProperty/u);
+    assert.equal((script.match(/"name":"--pin-/gu) ?? []).length, 119);
+    assert.doesNotMatch(script, /--edge-fade-distance/u);
+    for (const document of ["index.html", "detached-window.html"]) {
+      assert.match(fs.readFileSync(path.join(renderer, document), "utf8"),
+        /workspace-style-properties\.js/u);
+    }
+    const pinnedCss = fs.readFileSync(path.join(assets, "6b01a35fad9b.css"), "utf8");
+    assert.doesNotMatch(pinnedCss, /@property --pin-/u);
+    assert.match(pinnedCss, /@property --edge-fade-distance/u);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
