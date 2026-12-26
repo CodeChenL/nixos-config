@@ -1,0 +1,1164 @@
+diff --git a/src/acp-client.ts b/src/acp-client.ts
+index 3a0ce39..e82ce40 100644
+--- a/src/acp-client.ts
++++ b/src/acp-client.ts
+@@ -727,6 +727,7 @@ export class AcpProcess {
+     this.proc.stderr.on("error", () => {})
+
+     this.proc.stdout.on("data", (chunk: Buffer) => {
++      if (this.terminating) return
+       this.touchActivity()
+       this.buffer += this.decoder.write(chunk)
+       if (this.buffer.length > MAX_STDOUT_BUFFER_BYTES) {
+@@ -736,7 +737,7 @@ export class AcpProcess {
+             `ACP stdout buffer overflow: exceeded ${MAX_STDOUT_BUFFER_BYTES} bytes; agy output too large, killing process`,
+           ),
+         )
+-        this.killImmediate()
++        void this.killImmediate()
+         return
+       }
+       let nl: number
+@@ -940,6 +941,7 @@ export class AcpProcess {
+   }
+
+   private handleLine(line: string): void {
++    if (this.terminating) return
+     let msg: any
+     try {
+       msg = JSON.parse(line)
+@@ -1279,16 +1281,16 @@ export class AcpProcess {
+     return Promise.resolve(ok)
+   }
+
+-  killImmediate(): void {
++  killImmediate(): Promise<void> {
+     if (this.proc.pid === undefined || this.proc.exitCode !== null || this.proc.signalCode !== null) {
+       this.closed = true
+       this.terminating = true
+       this.releaseLock()
+       this.failAllPending(new Error("AcpProcess halted immediately"))
+       this.destroyStreams()
+-      return
++      return Promise.resolve()
+     }
+-    if (this.terminating) return
++    if (this.terminating) return this.waitForExit()
+     this.terminating = true
+     this.closed = true
+     this.failAllPending(new Error("AcpProcess halted immediately"))
+@@ -1297,10 +1299,27 @@ export class AcpProcess {
+       this.signalProcess("SIGKILL")
+     }, 500)
+     timer.unref?.()
+-    this.proc.once("exit", () => {
++    const exited = this.waitForExit()
++    void exited.then(() => {
+       clearTimeout(timer)
+       this.destroyStreams()
+     })
++    return exited
++  }
++
++  private waitForExit(): Promise<void> {
++    if (this.exitNotified || this.proc.pid === undefined || this.proc.exitCode !== null || this.proc.signalCode !== null) {
++      return Promise.resolve()
++    }
++    return new Promise<void>((resolve) => {
++      const done = () => {
++        this.proc.off("exit", done)
++        this.proc.off("close", done)
++        resolve()
++      }
++      this.proc.once("exit", done)
++      this.proc.once("close", done)
++    })
+   }
+
+   closeSession(sessionId: string): Promise<any> {
+@@ -1316,7 +1335,10 @@ export class AcpProcess {
+       this.destroyStreams()
+       return
+     }
+-    if (this.terminating) return
++    if (this.terminating) {
++      await this.waitForExit()
++      return
++    }
+     this.terminating = true
+     this.closed = true
+     this.failAllPending(new Error("AcpProcess disposed"))
+@@ -1324,24 +1346,19 @@ export class AcpProcess {
+       this.proc.stdin.end()
+     } catch {}
+     this.signalProcess("SIGTERM")
+-    await new Promise<void>((resolve) => {
+-      let settled = false
+-      const done = () => {
+-        if (settled) return
+-        settled = true
+-        clearTimeout(timer)
+-        this.destroyStreams()
+-        this.releaseLock()
+-        resolve()
+-      }
+-      const timer = setTimeout(() => {
+-        this.signalProcess("SIGKILL")
+-        done()
+-      }, 1_500)
+-      timer.unref?.()
+-      this.proc.once("exit", done)
+-      this.proc.once("close", done as (...args: any[]) => void)
+-    })
++    const timer = setTimeout(() => {
++      this.signalProcess("SIGKILL")
++    }, 1_500)
++    timer.unref?.()
++    try {
++      // SIGKILL is only an escalation signal. Never publish completion or
++      // release the conversation lock before the child actually exits.
++      await this.waitForExit()
++    } finally {
++      clearTimeout(timer)
++      this.destroyStreams()
++      this.releaseLock()
++    }
+   }
+ }
+
+diff --git a/src/index.ts b/src/index.ts
+index 2ec158e..2ce075a 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -229,11 +229,12 @@ export default Plugin.define({
+                       await bridge.deleteSession(sid)
+                       return
+                     }
+-                    await bridge.handleInterrupt(
++                    await bridge.handleExecutionEvent(
+                       sid,
+                       evt.type === "session.execution.interrupted"
+                         ? "Interrupted by user"
+                         : "Session execution failed",
++                      evt.created,
+                     )
+                   },
+                   catch: (err) => err,
+diff --git a/src/session-bridge.ts b/src/session-bridge.ts
+index d7058e1..7d11cae 100644
+--- a/src/session-bridge.ts
++++ b/src/session-bridge.ts
+@@ -134,6 +134,8 @@ interface PendingMcpCall {
+ }
+
+ interface ActiveTurn {
++  /** Local wall clock used only to reject delayed host events from an older execution. */
++  readonly hostStartedAtMs: number
+   controller?: ReadableStreamDefaultController<LanguageModelV3StreamPart>
+   controllerCleanup?: () => void
+   readonly bufferedParts: LanguageModelV3StreamPart[]
+@@ -181,6 +183,8 @@ interface BridgeSession {
+    * or spawning, so a replacement session never resumes a half-torn-down id.
+    */
+   resetLock?: Promise<void>
++  /** A killed proc is still a writer until its real exit; replacements join this barrier. */
++  retireLock?: Promise<void>
+   /**
+    * Set when a fresh `agy acp` session is installed while the OpenCode thread
+    * already has prior turns (e.g. resume failed during a background warm).
+@@ -532,9 +536,12 @@ export class SessionBridgeManager {
+               const killImmediate = proc.killImmediate.bind(proc)
+               proc.killImmediate = () => {
+                 try {
+-                  killImmediate()
+-                } finally {
++                  // Real processes resolve only after exit; simple test doubles
++                  // may still return void and are accommodated by assimilation.
++                  return Promise.resolve(killImmediate()).finally(drop)
++                } catch (err) {
+                   drop()
++                  throw err
+                 }
+               }
+             }
+@@ -822,6 +829,7 @@ export class SessionBridgeManager {
+       !s.activeTurn &&
+       !s.startLock &&
+       !s.resetLock &&
++      !s.retireLock &&
+       (s.foregroundCount ?? 0) === 0 &&
+       (s.primaryPending ?? 0) === 0 &&
+       (s.modeSetPending ?? 0) === 0 &&
+@@ -929,8 +937,11 @@ export class SessionBridgeManager {
+       const proc = this.createProcFn({
+         cwd: this.defaultCwd,
+         dangerouslySkipPermissions: false,
+-        onUpdate: (_sid, update) => {
+-          if (holder.owner) this.handleAcpUpdate(holder.owner, update)
++        onUpdate: (sid, update) => {
++          const owner = holder.owner
++          if (owner && owner.proc === proc && owner.acpSessionId === sid) {
++            this.handleAcpUpdate(owner, update)
++          }
+         },
+         onPermissionRequest: (params) =>
+           holder.owner
+@@ -1317,10 +1328,19 @@ export class SessionBridgeManager {
+     return this.getState(sessionID)
+   }
+
+-  async handleInterrupt(sessionID: string, reason = "Cancelled"): Promise<void> {
++  async handleExecutionEvent(sessionID: string, reason: string, created: unknown): Promise<void> {
++    const turn = this.sessions.get(sessionID)?.activeTurn
++    if (!turn || typeof created !== "number" || !Number.isFinite(created) || created < turn.hostStartedAtMs) {
++      return
++    }
++    await this.handleInterrupt(sessionID, reason, turn)
++  }
++
++  async handleInterrupt(sessionID: string, reason = "Cancelled", expectedTurn?: ActiveTurn): Promise<void> {
+     const s = this.sessions.get(sessionID)
+     if (!s?.activeTurn) return
+     const turn = s.activeTurn
++    if (expectedTurn !== undefined && turn !== expectedTurn) return
+     this.releaseTurnInactivityPause(turn)
+     if (turn.flushTimer) {
+       clearTimeout(turn.flushTimer)
+@@ -1357,6 +1377,7 @@ export class SessionBridgeManager {
+         await s.proc.cancel(s.acpSessionId)
+       } catch {}
+     }
++    if (s.activeTurn !== turn) return
+     this.finishControllerWithError(turn, new Error(reason))
+     if (s.activeTurn === turn) s.activeTurn = undefined
+     this.scheduleIdleReap(s)
+@@ -1479,6 +1500,7 @@ export class SessionBridgeManager {
+     }
+     const disposeJobs: Promise<void>[] = []
+     for (const s of snapshot) {
++      if (s.retireLock) disposeJobs.push(s.retireLock)
+       if (s.proc) {
+         const proc = s.proc
+         const acpSid = s.acpSessionId
+@@ -1584,6 +1606,17 @@ export class SessionBridgeManager {
+     } catch {}
+   }
+
++  private retireProc(s: BridgeSession, proc: AcpProcess): Promise<void> {
++    if (s.retireLock) return s.retireLock
++    const task = Promise.resolve()
++      .then(() => proc.killImmediate())
++      .finally(() => {
++        if (s.retireLock === task) s.retireLock = undefined
++      })
++    s.retireLock = task
++    return task
++  }
++
+   private async ensureAcpSession(
+     s: BridgeSession,
+     opts?: { readonly retryOnStale?: boolean; readonly markFreshHandoff?: boolean },
+@@ -1595,6 +1628,13 @@ export class SessionBridgeManager {
+     // the loop always terminates (return or single-spawner break).
+     for (;;) {
+       if (this.disposed) throw new PluginDisposedError()
++      const retiring = s.retireLock
++      if (retiring) {
++        try {
++          await retiring
++        } catch {}
++        continue
++      }
+       // A reset in progress tears down proc + storage; wait for its completion
+       // barrier before reading storage or spawning a replacement.
+       const reset = s.resetLock
+@@ -1622,56 +1662,86 @@ export class SessionBridgeManager {
+         if (s.acpToolsSignature !== undefined && s.acpToolsSignature !== acpToolsSignatureFor(s)) {
+           const proc = s.proc
+           const staleId = s.acpSessionId
+-          try {
+-            if (s.codeModeEnabled) {
+-              await this.mcpRelay.start()
++          const startGeneration = s.startGeneration
++          const startCodeMode = s.codeModeEnabled
++          const throwIfStale = () => {
++            if (s.resetLock || s.startGeneration !== startGeneration || s.codeModeEnabled !== startCodeMode) {
++              throw new StaleAcpStartError()
+             }
+-          } catch {}
+-          let relayUrl = ""
+-          try {
+-            relayUrl = s.codeModeEnabled ? this.mcpRelay.urlForSession(s.sessionID) : ""
+-          } catch {}
+-          const mcpServers = s.codeModeEnabled
+-            ? [
+-                {
+-                  type: "http" as const,
+-                  name: "oc",
+-                  url: relayUrl,
+-                  headers: this.mcpRelay.authHeaders(),
+-                },
+-              ]
+-            : []
++          }
+           const refreshClaim = s.hold?.ref()
+-          try {
+-            if (!proc.isClosed && staleId) {
+-              await proc.closeSession(staleId).catch(() => {})
+-            }
+-            const res = await proc.newSession({ cwd: s.cwd, mcpServers })
+-            if (!res?.sessionId) throw new Error("empty sessionId from refreshed ACP session")
+-            s.acpSessionId = String(res.sessionId)
+-            s.pendingPreambleSessionId = s.acpSessionId
+-            s.acpToolsSignature = acpToolsSignatureFor(s)
+-            s.lastModelId = undefined
+-            s.lastModeApplied = undefined
+-            s.lastError = null
+-            if (s.mode !== "default") {
+-              await proc.setMode(s.acpSessionId, s.mode).catch(() => {})
+-              s.lastModeApplied = s.mode
++          let refreshedId: string | undefined
++          const refreshPromise = Promise.resolve().then(async () => {
++            try {
++              throwIfStale()
++              try {
++                if (s.codeModeEnabled) await this.mcpRelay.start()
++              } catch {}
++              throwIfStale()
++              let relayUrl = ""
++              try {
++                relayUrl = s.codeModeEnabled ? this.mcpRelay.urlForSession(s.sessionID) : ""
++              } catch {}
++              const mcpServers = s.codeModeEnabled
++                ? [
++                    {
++                      type: "http" as const,
++                      name: "oc",
++                      url: relayUrl,
++                      headers: this.mcpRelay.authHeaders(),
++                    },
++                  ]
++                : []
++              if (!proc.isClosed && staleId) await proc.closeSession(staleId).catch(() => {})
++              throwIfStale()
++              const res = await proc.newSession({ cwd: s.cwd, mcpServers })
++              throwIfStale()
++              if (!res?.sessionId) throw new Error("empty sessionId from refreshed ACP session")
++              s.acpSessionId = String(res.sessionId)
++              s.pendingPreambleSessionId = s.acpSessionId
++              s.acpToolsSignature = acpToolsSignatureFor(s)
++              s.lastModelId = undefined
++              s.lastModeApplied = undefined
++              s.lastError = null
++              if (s.mode !== "default") {
++                await proc.setMode(s.acpSessionId, s.mode).catch(() => {})
++                throwIfStale()
++                s.lastModeApplied = s.mode
++              }
++              await this.runStorageSet(s.sessionID, s.acpSessionId)
++              throwIfStale()
++              if (proc.isClosed) throw new Error("ACP process exited during session refresh")
++              refreshedId = s.acpSessionId
++            } catch {
++              // A failed or invalidated refresh never falls straight through to
++              // storage/resume. Drop the writer and re-enter the reset/start
++              // barriers after startLock has settled (never wait on ourselves).
++              if (s.proc === proc) {
++                s.proc = undefined
++                s.acpSessionId = undefined
++                s.acpToolsSignature = undefined
++                s.lastModelId = undefined
++                s.lastModeApplied = undefined
++              }
++              this.intentionallyDisposed.add(proc)
++              this.activeProcs.delete(proc)
++              try {
++                await proc.dispose()
++              } catch {}
++            } finally {
++              refreshClaim?.()
+             }
+-            await this.runStorageSet(s.sessionID, s.acpSessionId)
+-            if (proc.isClosed) throw new Error("ACP process exited during session refresh")
++          })
++          const published = refreshPromise.finally(() => {
++            if (s.startLock === published) s.startLock = undefined
++          })
++          s.startLock = published
++          await published
++          if (refreshedId && s.proc === proc && s.acpSessionId === refreshedId) {
+             this.notifyChanged(s.sessionID)
+-            return { proc, acpSessionId: s.acpSessionId, freshSession: true }
+-          } catch {
+-            // Refresh failed: drop the stale id so the full start path below
+-            // spawns cleanly instead of reusing a broken session.
+-            s.acpSessionId = undefined
+-            s.acpToolsSignature = undefined
+-            s.lastModelId = undefined
+-            s.lastModeApplied = undefined
+-          } finally {
+-            refreshClaim?.()
++            return { proc, acpSessionId: refreshedId, freshSession: true }
+           }
++          continue
+         } else {
+           return { proc: s.proc, acpSessionId: s.acpSessionId, freshSession: false }
+         }
+@@ -1778,7 +1848,9 @@ export class SessionBridgeManager {
+           cwd: s.cwd,
+           lockHold: hold,
+           dangerouslySkipPermissions: false,
+-          onUpdate: (_sid, update) => this.handleAcpUpdate(s, update),
++          onUpdate: (sid, update) => {
++            if (s.proc === proc && s.acpSessionId === sid) this.handleAcpUpdate(s, update)
++          },
+           onPermissionRequest: (params) => this.handlePermissionRequest(s, proc, params),
+           onElicitation: (params) => this.handleElicitation(s, params),
+           onExit: (code, signal, tail) => {
+@@ -2548,7 +2620,7 @@ export class SessionBridgeManager {
+             this.activeProcs.delete(proc)
+             if (!proc.isClosed && sid) proc.notifyCancel(sid)
+             // Also when only the transport closed: the child may still run and hold the lock.
+-            proc.killImmediate()
++            void this.retireProc(s, proc)
+           }
+
+           this.finishTurnCleanStop(
+@@ -2800,6 +2872,158 @@ export class SessionBridgeManager {
+     })
+   }
+
++  private createAuxiliaryTextStream(text: string, result: AcpPromptResult): ReadableStream<LanguageModelV3StreamPart> {
++    const id = "aux_1"
++    const meta = { providerMetadata: { [ACP_PROVIDER_ID]: { acp: true } } } as const
++    return new ReadableStream<LanguageModelV3StreamPart>({
++      start: (controller) => {
++        controller.enqueue({ type: "stream-start", warnings: [] })
++        controller.enqueue({ type: "text-start", id, ...meta })
++        if (text) controller.enqueue({ type: "text-delta", id, delta: text })
++        controller.enqueue({ type: "text-end", id, ...meta })
++        controller.enqueue({
++          type: "finish",
++          finishReason: {
++            unified: result.stopReason === "max_tokens" ? "length" : "stop",
++            raw: result.stopReason ?? "end_turn",
++          },
++          usage: buildUsage(result.usage),
++          ...meta,
++        })
++        controller.close()
++      },
++    })
++  }
++
++  private async doAuxiliaryStream(
++    sessionID: string,
++    modelID: string,
++    reqKind: "generate" | "compaction",
++    variant: string | undefined,
++    options: LanguageModelV3CallOptions,
++  ): Promise<{ stream: ReadableStream<LanguageModelV3StreamPart> }> {
++    const assertIdle = () => {
++      const s = this.sessions.get(sessionID)
++      if (s && (s.activeTurn || s.startLock || s.resetLock || s.retireLock || (s.primaryPending ?? 0) > 0)) {
++        throw new Error(
++          `Cannot run Antigravity ACP "${reqKind}" request while an active turn is in progress. Wait for the turn to finish or configure a non-ACP model.`,
++        )
++      }
++    }
++    let permissionError: Error | undefined
++    const revalidate = () => {
++      options.abortSignal?.throwIfAborted()
++      if (this.disposed) throw new PluginDisposedError()
++      if (permissionError) throw permissionError
++      assertIdle()
++    }
++    const cooldownError = () => {
++      const active = this.cooldownForModel(modelID)
++      if (!active) return undefined
++      const secs = Math.ceil((active.until - Date.now()) / 1000)
++      return new Error(
++        `Antigravity ACP ${reqKind} rejected: cooldown active (${secs}s remaining) after upstream API error (${active.reason}).`,
++      )
++    }
++    revalidate()
++    try {
++      await this.loadPersistedCooldown()
++    } catch {}
++    revalidate()
++    const initialCooldown = cooldownError()
++    if (initialCooldown) throw initialCooldown
++    const promptBlocks = buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: Number.MAX_SAFE_INTEGER })
++      .filter((block) => block.type === "text")
++    promptBlocks.unshift({
++      type: "text",
++      text: `This is a one-shot ${reqKind} request. Return only the requested text and do not call any tools.`,
++    })
++    let auxiliarySessionId = ""
++    let finishing = false
++    let toolError: Error | undefined
++    const texts: string[] = []
++    const proc = this.createProcFn({
++      cwd: this.sessions.get(sessionID)?.cwd ?? this.defaultCwd,
++      dangerouslySkipPermissions: false,
++      onUpdate: (sid, update) => {
++        if (finishing || sid !== auxiliarySessionId) return
++        const kind = update.sessionUpdate
++        if (kind === "tool_call" || kind === "tool_call_update") {
++          toolError ??= new Error(`Antigravity ACP ${reqKind} requested a tool; tool-using auxiliary sessions are unsupported.`)
++          return
++        }
++        if (kind === "agent_message_chunk") {
++          const text = (update.content as any)?.text
++          if (typeof text === "string" && text.length > 0) texts.push(text)
++        }
++      },
++      onPermissionRequest: () => {
++        permissionError ??= new Error(`Antigravity ACP ${reqKind} requires permission that an isolated session cannot grant; request rejected.`)
++        return Promise.resolve({ outcome: "cancelled" as const })
++      },
++      onElicitation: () => {
++        permissionError ??= new Error(`Antigravity ACP ${reqKind} requires interactive input that an isolated session cannot provide; request rejected.`)
++        return Promise.resolve({ action: "decline" as const })
++      },
++      onExit: () => {
++        this.activeProcs.delete(proc)
++      },
++    })
++    this.activeProcs.add(proc)
++    const abort = () => {
++      if (auxiliarySessionId) void proc.cancel(auxiliarySessionId).catch(() => {})
++    }
++    try {
++      await proc.initialize()
++      revalidate()
++      try {
++        await proc.authenticate()
++      } catch (err) {
++        const msg = err instanceof Error ? err.message : String(err)
++        if (!/already (authenticated|logged in|signed in)/i.test(msg)) throw err
++      }
++      revalidate()
++      const created = await proc.newSession({
++        cwd: this.sessions.get(sessionID)?.cwd ?? this.defaultCwd,
++        mcpServers: [],
++      })
++      if (!created?.sessionId) throw new Error(`Antigravity ACP ${reqKind} returned no auxiliary session id`)
++      auxiliarySessionId = String(created.sessionId)
++      revalidate()
++      options.abortSignal?.addEventListener("abort", abort, { once: true })
++      // Plan mode plus an empty MCP list keeps this one-shot session text-only.
++      await proc.setMode(auxiliarySessionId, "plan")
++      revalidate()
++      const target = resolveAcpModelTarget(this.catalog, modelID, variant)
++      try {
++        await proc.setModel(auxiliarySessionId, target.acpModelId)
++      } catch {
++        await proc.setConfigOption(auxiliarySessionId, "model", target.baseModelId).catch(() => {})
++        if (target.thoughtLevel) {
++          await proc.setConfigOption(auxiliarySessionId, "thought_level", target.thoughtLevel).catch(() => {})
++        }
++      }
++      revalidate()
++      const pendingCooldown = cooldownError()
++      if (pendingCooldown) throw pendingCooldown
++      const result = await proc.prompt(auxiliarySessionId, promptBlocks, {
++        timeoutMs: this.promptTimeoutMs,
++        signal: options.abortSignal,
++      })
++      revalidate()
++      if (toolError) throw toolError
++      return { stream: this.createAuxiliaryTextStream(texts.join(""), result) }
++    } finally {
++      finishing = true
++      options.abortSignal?.removeEventListener("abort", abort)
++      this.intentionallyDisposed.add(proc)
++      this.activeProcs.delete(proc)
++      try {
++        await proc.dispose()
++      } catch {}
++    }
++  }
++
+   createLanguageModel(modelID: string): LanguageModelV3 {
+     const bridge = this
+     return {
+@@ -2851,22 +3075,16 @@ export class SessionBridgeManager {
+         const sessionID = String(hdrs["x-opencode-session-id"] ?? "__default__")
+         const variant = String(hdrs["x-opencode-variant"] ?? "") || undefined
+         const reqKind = String(hdrs["x-opencode-request-kind"] ?? "primary")
+-        const s = bridge.getOrCreateSession(sessionID)
+-
+-        // Auxiliary requests (generate, compaction, title) must never interrupt or take over an active turn.
+-        // Checked at entry, after cooldown/settling waits, after model-target setup, and synchronously
+-        // right before publishing s.activeTurn.
+-        const assertAuxiliaryIdle = () => {
+-          if (
+-            reqKind !== "primary" &&
+-            (s.activeTurn || s.startLock || (s.primaryPending ?? 0) > 0)
+-          ) {
+-            throw new Error(
+-              `Cannot run Antigravity ACP "${reqKind}" request while an active turn is in progress. Wait for the turn to finish or configure a non-ACP model.`,
+-            )
++        if (reqKind !== "primary") {
++          if (reqKind === "title") {
++            throw new Error("Antigravity ACP title requests are handled by the local title hook; model-backed title generation is unsupported.")
++          }
++          if (reqKind !== "generate" && reqKind !== "compaction") {
++            throw new Error(`Antigravity ACP request kind "${reqKind}" is unsupported; it will not reuse the primary session.`)
+           }
++          return bridge.doAuxiliaryStream(sessionID, modelID, reqKind, variant, options)
+         }
+-        assertAuxiliaryIdle()
++        const s = bridge.getOrCreateSession(sessionID)
+
+         // A late tool-result continuation from a turn that already ended must not spawn or prompt agy.
+         if (
+@@ -2982,7 +3200,6 @@ export class SessionBridgeManager {
+           }
+
+           await bridge.loadPersistedCooldown()
+-          assertAuxiliaryIdle()
+
+           // Per-pool breaker: the global cooldown blocks everything, otherwise
+           // only the current turn's quota pool is gated — switching pools works
+@@ -3069,7 +3286,6 @@ export class SessionBridgeManager {
+         // The settling prompt may have tripped a pool breaker while we waited:
+         // recheck AFTER the barrier (and before ensureAcpSession) so the
+         // follow-up is blocked for that pool while unrelated pools proceed.
+-        assertAuxiliaryIdle()
+         {
+           const postSettleCooldown = bridge.cooldownForModel(modelID)
+           if (postSettleCooldown) {
+@@ -3157,7 +3373,6 @@ export class SessionBridgeManager {
+           }
+         }
+         await applyModelTarget()
+-        assertAuxiliaryIdle()
+
+         // A resetSession landing during setModel disposes `proc` and clears the
+         // session: revalidate BEFORE installing s.activeTurn or calling
+@@ -3216,14 +3431,13 @@ export class SessionBridgeManager {
+           await bridge.runStorageSet(sessionID, acpSessionId)
+         }
+         options.abortSignal?.throwIfAborted()
+-        // Final synchronous check with no await before s.activeTurn = turn.
+-        assertAuxiliaryIdle()
+         const promptBlocks =
+           needsHandoff || (hadFreshStart && nonSystemTurnCount > 1)
+             ? buildTextOnlyHandoffPromptBlocks(options.prompt, { maxChars: 16_000 })
+             : buildThinAcpPromptBlocks(options.prompt)
+
+         const turn: ActiveTurn = {
++          hostStartedAtMs: Date.now(),
+           bufferedParts: [],
+           partSeq: 0,
+            activeNativeTools: new Map(),
+@@ -3321,7 +3535,7 @@ export class SessionBridgeManager {
+                 s.lastModelId = undefined
+                 s.lastModeApplied = undefined
+                 s.settlingPrompt = undefined
+-                proc.killImmediate()
++                void bridge.retireProc(s, proc)
+                 bridge.finishTurnCleanStop(
+                   s,
+                   turn,
+@@ -3349,7 +3563,7 @@ export class SessionBridgeManager {
+                   s.lastModelId = undefined
+                   s.lastModeApplied = undefined
+                   s.settlingPrompt = undefined
+-                  proc.killImmediate()
++                  void bridge.retireProc(s, proc)
+                   bridge.finishTurnCleanStop(
+                     s,
+                     turn,
+diff --git a/test/local-race-fixes.test.ts b/test/local-race-fixes.test.ts
+new file mode 100644
+index 0000000..6ffa4d4
+--- /dev/null
++++ b/test/local-race-fixes.test.ts
+@@ -0,0 +1,484 @@
++import { describe, expect, test } from "bun:test"
++import { EventEmitter } from "node:events"
++import { Effect } from "effect"
++import { AcpProcess } from "../src/acp-client.js"
++import { SessionBridgeManager } from "../src/session-bridge.js"
++
++function deferred<T = void>() {
++  let resolve!: (value: T) => void
++  let reject!: (error: Error) => void
++  const promise = new Promise<T>((res, rej) => {
++    resolve = res
++    reject = rej
++  })
++  return { promise, resolve, reject }
++}
++
++function makeCtx() {
++  return {
++    location: { directory: "/tmp/acp-test-dir" },
++    storage: {
++      get: () => Effect.succeed(undefined),
++      set: () => Effect.void,
++      remove: () => Effect.void,
++    },
++    session: {
++      get: () => Effect.succeed({ location: { directory: "/tmp/acp-test-dir" } }),
++      update: () => Effect.void,
++    },
++    permission: { assert: () => Effect.void },
++  } as any
++}
++
++function fakeProc(overrides: Record<string, unknown> = {}) {
++  return {
++    isClosed: false,
++    initialize: async () => ({}),
++    authenticate: async () => ({}),
++    newSession: async () => ({ sessionId: "acp-fake" }),
++    resumeSession: async (params: any) => ({ sessionId: params.sessionId }),
++    setModel: async () => {},
++    setMode: async () => {},
++    setConfigOption: async () => {},
++    closeSession: async () => {},
++    notifyCancel: () => {},
++    cancel: async () => true,
++    prompt: async () => ({ stopReason: "end_turn" }),
++    killImmediate: () => {},
++    dispose: async () => {},
++    ...overrides,
++  } as any
++}
++
++async function waitFor(condition: () => boolean, timeoutMs = 2000) {
++  const start = Date.now()
++  while (!condition()) {
++    if (Date.now() - start > timeoutMs) throw new Error("timed out waiting for race checkpoint")
++    await new Promise((resolve) => setTimeout(resolve, 5))
++  }
++}
++
++async function readAll(stream: ReadableStream<any>) {
++  const reader = stream.getReader()
++  const parts = []
++  while (true) {
++    const { done, value } = await reader.read()
++    if (done) return parts
++    parts.push(value)
++  }
++}
++
++describe("local startup, auxiliary, retirement and event races", () => {
++  test("H5: a failed tool refresh re-enters reset before storage or replacement", async () => {
++    const events: string[] = []
++    const removal = deferred()
++    const refresh = deferred<any>()
++    let refreshStarted = false
++    const ctx = makeCtx()
++    ctx.storage.get = () => Effect.sync(() => {
++      events.push("storage:get")
++      return undefined
++    })
++    ctx.storage.remove = () => Effect.promise(() => {
++      events.push("remove:start")
++      return removal.promise.then(() => events.push("remove:end"))
++    })
++    const old = fakeProc({
++      newSession: () => {
++        refreshStarted = true
++        return refresh.promise
++      },
++      dispose: async () => {
++        old.isClosed = true
++        events.push("old:dispose")
++      },
++    })
++    const replacement = fakeProc({
++      newSession: async () => {
++        events.push("replacement:new")
++        return { sessionId: "fresh" }
++      },
++    })
++    let factoryCalls = 0
++    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
++      flockPath: null,
++      createProc: () => {
++        factoryCalls++
++        events.push("factory")
++        return replacement
++      },
++    })
++    const s = (bridge as any).getOrCreateSession("h5")
++    s.codeModeEnabled = false
++    s.mode = "default"
++    s.proc = old
++    s.acpSessionId = "old"
++    s.acpToolsSignature = "stale"
++    bridge.updateContextSnapshot("h5", { systemText: "", agent: "build", tools: {} })
++
++    const ensured = (bridge as any).ensureAcpSession(s)
++    await waitFor(() => refreshStarted)
++    const resetting = bridge.resetSession("h5")
++    refresh.reject(new Error("refresh failed"))
++    await waitFor(() => events.includes("remove:start"))
++    expect(factoryCalls).toBe(0)
++    expect(events).not.toContain("storage:get")
++    expect(events).not.toContain("replacement:new")
++
++    removal.resolve()
++    const [result] = await Promise.all([ensured, resetting])
++    expect(result.proc).toBe(replacement)
++    expect(result.acpSessionId).toBe("fresh")
++    expect(events.indexOf("remove:end")).toBeLessThan(events.indexOf("storage:get"))
++    expect(events.indexOf("storage:get")).toBeLessThan(events.indexOf("replacement:new"))
++    await bridge.disposeAll()
++  }, 10_000)
++
++  test("H6: compaction and generate preserve visible history without main-state writes", async () => {
++    const ctx = makeCtx()
++    let storageWrites = 0
++    ctx.storage.set = () => Effect.sync(() => {
++      storageWrites++
++    })
++    ctx.storage.remove = () => Effect.sync(() => {
++      storageWrites++
++    })
++    let mainPrompts = 0
++    const main = fakeProc({ prompt: async () => {
++      mainPrompts++
++      return { stopReason: "end_turn" }
++    } })
++    const modes: string[] = []
++    const newSessions: any[] = []
++    const auxiliaryOptions: any[] = []
++    const capturedPrompts: any[][] = []
++    let disposedAuxiliaries = 0
++    const bridge = new SessionBridgeManager(ctx, "/tmp/acp-test-dir", undefined, {
++      createProc: (options) => {
++        auxiliaryOptions.push(options)
++        const auxiliary = fakeProc({
++          newSession: async (params: any) => {
++            newSessions.push(params)
++            return { sessionId: `aux-only-${auxiliaryOptions.length}` }
++          },
++          setMode: async (_sid: string, mode: string) => {
++            modes.push(mode)
++          },
++          prompt: async (sid: string, blocks: any[]) => {
++            capturedPrompts.push(blocks)
++            options.onUpdate?.(sid, {
++              sessionUpdate: "agent_message_chunk",
++              content: { type: "text", text: "safe summary" },
++            })
++            return { stopReason: "end_turn" }
++          },
++          dispose: async () => {
++            disposedAuxiliaries++
++            auxiliary.isClosed = true
++          },
++        })
++        return auxiliary
++      },
++    })
++    const s = (bridge as any).getOrCreateSession("main")
++    s.proc = main
++    s.acpSessionId = "main-acp"
++    const summaryTask = "You MUST summarize the conversation above into a structured summary."
++    const prompt = [
++      { role: "system", content: [{ type: "text", text: "PRIVATE SYSTEM PREAMBLE" }] },
++      { role: "user", content: [{ type: "text", text: "first requirement" }] },
++      { role: "assistant", content: [
++        { type: "reasoning", text: "HIDDEN REASONING" },
++        { type: "text", text: "assistant answer" },
++        { type: "tool-call", toolCallId: "call-1", toolName: "read_file", input: { path: "/tmp/evidence" } },
++      ] },
++      { role: "tool", content: [{
++        type: "tool-result",
++        toolCallId: "call-1",
++        toolName: "read_file",
++        output: { type: "text", value: "recent tool evidence" },
++      }] },
++      { role: "user", content: [{ type: "text", text: "second question" }] },
++      { role: "assistant", content: [{ type: "text", text: "second answer" }] },
++      { role: "user", content: [{ type: "text", text: summaryTask }] },
++    ]
++    for (const reqKind of ["compaction", "generate"] as const) {
++      const response = await bridge.createLanguageModel("gemini-4-neon").doStream({
++        prompt,
++        tools: { secretTool: { description: "PRIVATE TOOL SCHEMA", inputSchema: { type: "object" } } },
++        headers: { "x-opencode-session-id": "main", "x-opencode-request-kind": reqKind },
++      } as any)
++      const parts = await readAll(response.stream)
++      expect(parts.filter((part) => part.type === "text-delta").map((part) => part.delta).join("")).toBe("safe summary")
++    }
++    expect(capturedPrompts).toHaveLength(2)
++    for (const blocks of capturedPrompts) {
++      const wire = JSON.stringify(blocks)
++      for (const expected of ["first requirement", "assistant answer", "recent tool evidence", "second question", "second answer", summaryTask]) {
++        expect(wire).toContain(expected)
++      }
++      for (const forbidden of ["PRIVATE SYSTEM PREAMBLE", "HIDDEN REASONING", "PRIVATE TOOL SCHEMA"]) {
++        expect(wire).not.toContain(forbidden)
++      }
++      expect(blocks.at(-1)?.text).toBe(summaryTask)
++      expect(blocks.every((block) => block.type === "text")).toBe(true)
++    }
++    expect(newSessions.every((params) => params.mcpServers.length === 0)).toBe(true)
++    expect(modes).toEqual(["plan", "plan"])
++    expect(auxiliaryOptions.every((options) => options.lockHold === undefined)).toBe(true)
++    expect(disposedAuxiliaries).toBe(2)
++    expect(mainPrompts).toBe(0)
++    expect(storageWrites).toBe(0)
++    expect(s.proc).toBe(main)
++    expect(s.acpSessionId).toBe("main-acp")
++    expect(s.activeTurn).toBeUndefined()
++    await bridge.disposeAll()
++  })
++
++  test("H6: busy and unsupported requests fail before spawning", async () => {
++    let factoryCalls = 0
++    const bridge = new SessionBridgeManager(makeCtx(), "/tmp/acp-test-dir", undefined, {
++      createProc: () => {
++        factoryCalls++
++        return fakeProc()
++      },
++    })
++    const s = (bridge as any).getOrCreateSession("aux-busy")
++    s.activeTurn = { hostStartedAtMs: 1 }
++    const lm = bridge.createLanguageModel("gemini-4-neon")
++    const request = (kind: string) => lm.doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "request" }] }],
++      headers: { "x-opencode-session-id": "aux-busy", "x-opencode-request-kind": kind },
++    } as any)
++    await expect(request("generate")).rejects.toThrow("active turn")
++    s.activeTurn = undefined
++    await expect(request("title")).rejects.toThrow("local title hook")
++    await expect(request("unknown")).rejects.toThrow("unsupported")
++    ;(bridge as any).tripCircuitBreaker("RESOURCE_EXHAUSTED (code 429)", "gemini")
++    await expect(request("generate")).rejects.toThrow("cooldown active")
++    expect(factoryCalls).toBe(0)
++    await bridge.disposeAll()
++  })
++
++  test("H6: abort cancels only the auxiliary process and still disposes it", async () => {
++    let cancelCalls = 0
++    let promptStarted = false
++    const auxiliary = fakeProc({
++      newSession: async () => ({ sessionId: "aux-cancel" }),
++      cancel: async () => {
++        cancelCalls++
++        return true
++      },
++      prompt: (_sid: string, _blocks: any[], options: any) => {
++        promptStarted = true
++        return new Promise((_resolve, reject) => {
++          options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true })
++        })
++      },
++      dispose: async () => {
++        auxiliary.isClosed = true
++      },
++    })
++    const bridge = new SessionBridgeManager(makeCtx(), "/tmp/acp-test-dir", undefined, {
++      createProc: () => auxiliary,
++    })
++    const controller = new AbortController()
++    const pending = bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "generate" }] }],
++      headers: { "x-opencode-session-id": "aux-cancel-main", "x-opencode-request-kind": "generate" },
++      abortSignal: controller.signal,
++    } as any)
++    await waitFor(() => promptStarted)
++    controller.abort()
++    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
++    expect(cancelCalls).toBe(1)
++    expect(auxiliary.isClosed).toBe(true)
++    expect((bridge as any).sessions.has("aux-cancel-main")).toBe(false)
++    await bridge.disposeAll()
++  })
++
++  test("H6: large history survives and permission demands fail closed", async () => {
++    let factoryCalls = 0
++    let largeOptions: any
++    let largeCaptured: any[] = []
++    const largeAuxiliary = fakeProc({
++      newSession: async () => ({ sessionId: "aux-large" }),
++      prompt: async (sid: string, blocks: any[]) => {
++        largeCaptured = blocks
++        largeOptions.onUpdate(sid, {
++          sessionUpdate: "agent_message_chunk",
++          content: { type: "text", text: "large summary" },
++        })
++        return { stopReason: "end_turn" }
++      },
++      dispose: async () => {
++        largeAuxiliary.isClosed = true
++      },
++    })
++    const oversized = new SessionBridgeManager(makeCtx(), "/tmp/acp-test-dir", undefined, {
++      createProc: (options) => {
++        factoryCalls++
++        largeOptions = options
++        return largeAuxiliary
++      },
++    })
++    const initial = "initial history requirement"
++    const middle = "m".repeat(300_000)
++    const literalMarker = "literal\n... [truncated] marker"
++    const finalHistory = "final historical answer"
++    const summaryTask = "final summary task"
++    const response = await oversized.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [
++        { role: "user", content: [{ type: "text", text: initial }] },
++        { role: "assistant", content: [{ type: "text", text: middle }] },
++        { role: "user", content: [{ type: "text", text: literalMarker }] },
++        { role: "assistant", content: [{ type: "text", text: finalHistory }] },
++        { role: "user", content: [{ type: "text", text: summaryTask }] },
++      ],
++      headers: { "x-opencode-session-id": "large-history", "x-opencode-request-kind": "compaction" },
++    } as any)
++    const largeParts = await readAll(response.stream)
++    expect(largeParts.filter((part) => part.type === "text-delta").map((part) => part.delta).join("")).toBe("large summary")
++    const largeWire = largeCaptured.map((block) => block.text).join("\n")
++    for (const expected of [initial, middle, literalMarker, finalHistory, summaryTask]) {
++      expect(largeWire).toContain(expected)
++    }
++    expect(largeCaptured.at(-1)?.text).toBe(summaryTask)
++    expect(factoryCalls).toBe(1)
++    expect(largeAuxiliary.isClosed).toBe(true)
++    expect((oversized as any).sessions.has("large-history")).toBe(false)
++    await oversized.disposeAll()
++
++    let options: any
++    const auxiliary = fakeProc({
++      newSession: async () => ({ sessionId: "aux-permission" }),
++      prompt: async () => {
++        await options.onPermissionRequest({})
++        return { stopReason: "end_turn" }
++      },
++      dispose: async () => {
++        auxiliary.isClosed = true
++      },
++    })
++    const bridge = new SessionBridgeManager(makeCtx(), "/tmp/acp-test-dir", undefined, {
++      createProc: (created) => {
++        options = created
++        return auxiliary
++      },
++    })
++    await expect(bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "summarize" }] }],
++      headers: { "x-opencode-session-id": "permission-main", "x-opencode-request-kind": "generate" },
++    } as any)).rejects.toThrow("requires permission")
++    expect(auxiliary.isClosed).toBe(true)
++    expect((bridge as any).sessions.has("permission-main")).toBe(false)
++    await bridge.disposeAll()
++  })
++
++  test("M5: AcpProcess suppresses terminating output and releases only after exit", async () => {
++    const child = new EventEmitter() as any
++    child.pid = 4242
++    child.exitCode = null
++    child.signalCode = null
++    child.stdin = { end() {} }
++    let releases = 0
++    let updates = 0
++    const proc = Object.create(AcpProcess.prototype) as any
++    Object.assign(proc, {
++      proc: child,
++      options: { onUpdate: () => updates++ },
++      closed: false,
++      terminating: false,
++      exitNotified: false,
++      pending: new Map(),
++      unlock: () => releases++,
++    })
++    proc.signalProcess = () => {}
++    proc.destroyStreams = () => {}
++    let settled = false
++    const disposing = proc.dispose().then(() => {
++      settled = true
++    })
++    await Promise.resolve()
++    expect(settled).toBe(false)
++    expect(releases).toBe(0)
++    proc.handleLine(JSON.stringify({
++      method: "session/update",
++      params: { sessionId: "old", update: { sessionUpdate: "agent_message_chunk", content: { text: "late" } } },
++    }))
++    expect(updates).toBe(0)
++    child.emit("exit", 0, null)
++    await disposing
++    expect(settled).toBe(true)
++    expect(releases).toBe(1)
++  })
++
++  test("M5: replacement joins retirement and old proc updates are ignored", async () => {
++    const killed = deferred()
++    const callbacks: any[] = []
++    const created: any[] = []
++    const bridge = new SessionBridgeManager(makeCtx(), "/tmp/acp-test-dir", undefined, {
++      flockPath: null,
++      createProc: (options) => {
++        callbacks.push(options)
++        const proc = fakeProc({
++          newSession: async () => ({ sessionId: created.length === 0 ? "old" : "new" }),
++          killImmediate: () => killed.promise,
++        })
++        created.push(proc)
++        return proc
++      },
++    })
++    const s = (bridge as any).getOrCreateSession("retire")
++    s.codeModeEnabled = false
++    s.mode = "default"
++    await (bridge as any).ensureAcpSession(s)
++    expect(created).toHaveLength(1)
++    const old = created[0]
++    const nextTurn = { bufferedParts: [] }
++    s.activeTurn = nextTurn
++    s.proc = fakeProc()
++    s.acpSessionId = "new"
++    callbacks[0].onUpdate("old", {
++      sessionUpdate: "agent_message_chunk",
++      content: { type: "text", text: "late" },
++    })
++    expect(nextTurn.bufferedParts).toHaveLength(0)
++
++    s.activeTurn = undefined
++    s.proc = undefined
++    s.acpSessionId = undefined
++    const retiring = (bridge as any).retireProc(s, old)
++    const replacement = (bridge as any).ensureAcpSession(s)
++    await Promise.resolve()
++    expect(created).toHaveLength(1)
++    killed.resolve()
++    await retiring
++    await replacement
++    expect(created).toHaveLength(2)
++    await bridge.disposeAll()
++  })
++
++  test("M6: delayed host events require current timestamp and exact turn ownership", async () => {
++    const bridge = new SessionBridgeManager(makeCtx(), "/tmp/acp-test-dir")
++    const s = (bridge as any).getOrCreateSession("host-event")
++    const oldTurn = { hostStartedAtMs: 1_000 }
++    const currentTurn = { hostStartedAtMs: 2_000 }
++    s.activeTurn = currentTurn
++    const interrupts: any[] = []
++    const original = (bridge as any).handleInterrupt.bind(bridge)
++    ;(bridge as any).handleInterrupt = async (sessionID: string, reason: string, expected: any) => {
++      interrupts.push({ sessionID, reason, expected })
++    }
++    await bridge.handleExecutionEvent("host-event", "old failure", 1_999)
++    await bridge.handleExecutionEvent("host-event", "missing time", undefined)
++    expect(interrupts).toHaveLength(0)
++    expect(s.activeTurn).toBe(currentTurn)
++    await bridge.handleExecutionEvent("host-event", "current failure", 2_000)
++    expect(interrupts).toEqual([{ sessionID: "host-event", reason: "current failure", expected: currentTurn }])
++    await original("host-event", "stale expected turn", oldTurn)
++    expect(s.activeTurn).toBe(currentTurn)
++    s.activeTurn = undefined
++    await bridge.disposeAll()
++  })
++})

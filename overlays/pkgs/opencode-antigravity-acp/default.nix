@@ -39,8 +39,8 @@
 #   #34 并发 OAuth 个人登录门控，避免重复弹窗
 #   #35 Code Mode 默认启用 OpenCode shell 控件（权限/工具目录重构）
 #   #36 迁移 GUI 到 OpenCode 2.6.7 的 Psychoscript gui/plugin.toml API
-# 合并后的源码差异见 upstream-fixes.patch 与 pr36-gui-psychoscript.patch；
-# 本地补充 primary 排队后的取消复检及 GUI 写入排序。
+# 合并后的源码差异见 upstream-fixes.patch、pr36-gui-psychoscript.patch 与 local-race-fixes.patch；
+# 本地补充 primary 排队后的取消复检、GUI 写入排序、启动/退出屏障、辅助会话隔离及过期事件保护。
 # 升级时使用与宿主匹配的 @opencode/plugin 运行 bun test 和两份 tsconfig 的类型检查。
 let
   version = "0.2.2-unstable-2026-12-26";
@@ -62,6 +62,7 @@ prev.runCommand "opencode-antigravity-acp-${version}.tgz"
     chmod -R u+w work
     patch --directory=work --strip=1 --batch < ${./upstream-fixes.patch}
     patch --directory=work --strip=1 --batch < ${./pr36-gui-psychoscript.patch}
+    patch --directory=work --strip=1 --batch --fuzz=0 < ${./local-race-fixes.patch}
 
     # 只打包 npm tarball 的发布文件（package.json files 字段），保持顶层 package/ 布局。
     mkdir package
