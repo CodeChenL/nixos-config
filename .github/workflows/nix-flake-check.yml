@@ -30,6 +30,7 @@ jobs:
           mkdir -p ~/.config/nix
           cat > ~/.config/nix/nix.conf <<EOF
           experimental-features = nix-command flakes
+          allow-import-from-derivation = false
           accept-flake-config = true
           EOF
 
@@ -64,5 +65,7 @@ jobs:
 
       - name: Lint shell scripts
         uses: ludeeus/action-shellcheck@2.0.0
+        env:
+          SHELLCHECK_OPTS: -x -P SCRIPTDIR
         with:
           scandir: ./skills

@@ -9,18 +9,20 @@ on:
 jobs:
   build-overlays:
     name: Build overlay packages (${{ matrix.system }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - system: x86_64-linux
+            runner: ubuntu-24.04
             host: ChenIdeaCentre
-            packages: "natfrp-service freedownloadmanager pgyvisitor"
+            packages: "natfrp-service freedownloadmanager pgyvisitor dingtalk opencode-antigravity-acp opencode-v2"
           - system: aarch64-linux
+            runner: ubuntu-24.04-arm
             host: ChenRadxaOrionO6N
-            packages: "natfrp-service"
+            packages: "natfrp-service opencode-antigravity-acp opencode-v2"
 
     steps:
       - name: Checkout
@@ -29,14 +31,14 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v9
 
-      - name: Enable flakes and QEMU binfmt
+      - name: Enable flakes and verify native builder
         run: |
           mkdir -p ~/.config/nix
           cat > ~/.config/nix/nix.conf <<EOF
           experimental-features = nix-command flakes
-          extra-platforms = aarch64-linux
           accept-flake-config = true
           EOF
+          test "$(nix eval --impure --raw --expr builtins.currentSystem)" = "${{ matrix.system }}"
 
       - name: Build overlay packages
         run: |

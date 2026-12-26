@@ -61,7 +61,6 @@ in
         "nix-command"
         "flakes"
       ];
-      # auto-optimise-store 在 Nix 2.18+ 默认开启，无需显式设置
       trusted-users = [
         "root"
         "chen"
@@ -94,8 +93,7 @@ in
       options = "--delete-older-than 7d";
     };
   };
-  # 最多保留 60 个系统 profile；本 nixpkgs 版本中该选项位于 boot.loader.*.maxGenerations
-  # （如 boot.loader.systemd-boot.maxGenerations），由各 host 单独配置。
+  # 启动菜单的 configurationLimit 由各主机单独配置，与上面的按日期回收互相独立。
 
   system.activationScripts.nixAccessTokens = lib.stringAfter [ "etc" ] ''
     token_source=${lib.escapeShellArg githubTokenSource}
