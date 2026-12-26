@@ -487,10 +487,7 @@ in
     freedownloadmanager
 
     # ── 通讯 ─────────────────────────────────────────────────
-    # dingtalk（NUR xddxdd）依赖 openssl_1_1，26.11 已移除该属性 → 求值失败并被
-    # supportedOnCurrentSystem 过滤掉（本机实际已不再安装）。显式注释掉，避免继续
-    # 依赖 tryEval 静默丢包；修好 overlay（改用 openssl 3）后可恢复。
-    # pkgs.nur.repos.xddxdd.dingtalk
+    dingtalk
     feishu
     telegram-desktop
     linuxqq
@@ -505,6 +502,7 @@ in
     wpsoffice-cn
 
     # ── 媒体 ──────────────────────────────────────────────────
+    qqmusic
     obs-studio
     gimp
     darktable

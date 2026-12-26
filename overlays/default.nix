@@ -117,6 +117,10 @@ let
     libxrandr
     libxcb
   ]);
+
+  # 钉钉：上游 xddxdd 包硬依赖已被 26.11 移除的 openssl_1_1；
+  # 本仓库维护版改用新版 deb 并保留其自带 OpenSSL 1.1 运行时库。
+  dingtalkPkg = final.callPackage ./pkgs/dingtalk { };
 in
 {
   # opencode 不再用稳定通道 bun 重编译：nixpkgs PR #564101（rev 6774f7bc 起）
@@ -186,48 +190,12 @@ in
         pkgs = prev;
         nurpkgs = prev;
       };
-      xddxddSrc = final.fetchFromGitHub {
-        owner = "xddxdd";
-        repo = "nur-packages";
-        rev = "9f0cbc66157a3564f336712b93af8eb67d89fc31";
-        hash = "sha256-m6rnRqqEbjZTvqeq8qOD5eCVxmKzFDIyuNaC/4irYBU=";
-      };
-      helperDeps = import (xddxddSrc + "/helpers/group.nix") {
-        pkgs = final;
-        lib = final.lib;
-        mode = null;
-        inputs = null;
-      };
-      fixedDingtalk = (helperDeps.createCallPackage { }) (xddxddSrc + "/pkgs/uncategorized/dingtalk") {
-        inherit (helperDeps) sources;
-        libICE = final.libice;
-        libSM = final.libsm;
-        libX11 = final.libx11;
-        libxcb = final.libxcb;
-        libXcomposite = final.libxcomposite;
-        libXcursor = final.libxcursor;
-        libXdamage = final.libxdamage;
-        libXext = final.libxext;
-        libXfixes = final.libxfixes;
-        libXi = final.libxi;
-        libXinerama = final.libxinerama;
-        libXmu = final.libxmu;
-        libXrandr = final.libxrandr;
-        libXrender = final.libxrender;
-        libXScrnSaver = final.libxscrnsaver;
-        libXt = final.libxt;
-        libXtst = final.libxtst;
-        xcbutilimage = final.libxcb-image;
-        xcbutilkeysyms = final.libxcb-keysyms;
-        xcbutilrenderutil = final.libxcb-render-util;
-        xcbutilwm = final.libxcb-wm;
-      };
     in
     baseNur
     // {
       repos = baseNur.repos // {
         xddxdd = baseNur.repos.xddxdd // {
-          dingtalk = fixedDingtalk;
+          dingtalk = dingtalkPkg;
         };
       };
     };
@@ -321,6 +289,7 @@ in
   };
 
   antigravity-cli = import ./pkgs/antigravity-cli { inherit final prev; };
+  dingtalk = dingtalkPkg;
   freedownloadmanager = import ./pkgs/freedownloadmanager { inherit inputs final prev; };
   ghidra-mcp-bridge = if ghidraMcpPackages != null then ghidraMcpPackages.bridge else null;
   ghidra-mcp-extension = if ghidraMcpPackages != null then ghidraMcpPackages.extension else null;
