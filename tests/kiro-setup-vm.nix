@@ -249,6 +249,7 @@ pkgs.testers.runNixOSTest {
       kiroVersion = "fixture-1";
     };
     systemd.services.kiro-rs.wantedBy = lib.mkForce [ ];
+    systemd.services.kiro-rs-secrets-apply.wantedBy = lib.mkForce [ ];
     environment.systemPackages = [ pkgs.python3 ];
     environment.etc."kiro-setup-probe.py".source = probe;
     environment.etc."kiro_setup_normalized_probe.py".source = ./kiro-setup-normalized-probe.py;
@@ -261,10 +262,11 @@ pkgs.testers.runNixOSTest {
     status, output = machine.execute("python /etc/kiro-setup-probe.py", timeout=360)
     print(output)
     assert status == 0, output
-    machine.copy_from_vm("/run/kiro-setup-fixture/observations.json")
-    machine.copy_from_vm("/run/kiro-setup-fixture/normalized-observations.json")
+    machine.copy_from_machine("/run/kiro-setup-fixture/observations.json")
+    machine.copy_from_machine("/run/kiro-setup-fixture/normalized-observations.json")
     status2, output2 = machine.execute("python /etc/kiro-setup-boundary-probe.py", timeout=360)
     print(output2)
-    machine.copy_from_vm("/run/kiro-setup-fixture/boundary-observations.json")
+    assert status2 == 0 and "KIRO_BOUNDARY_GREEN:" in output2, output2
+    machine.copy_from_machine("/run/kiro-setup-fixture/boundary-observations.json")
   '';
 }

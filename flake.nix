@@ -116,6 +116,7 @@
             hostModulesPath
 
             home-manager.nixosModules.home-manager
+            ./hosts/home-secrets.nix
             {
               home-manager.useGlobalPkgs = true;
               home-manager.useUserPackages = true;
@@ -200,6 +201,13 @@
 
       checks.x86_64-linux.mixed-proxy = import ./tests/mixed-proxy-vm.nix {
         pkgs = self.nixosConfigurations.Aliyun.pkgs;
+      };
+      checks.x86_64-linux.kiro-setup = import ./tests/kiro-setup-vm.nix {
+        pkgs = self.nixosConfigurations.Aliyun.pkgs;
+      };
+      checks.x86_64-linux.runtime-secrets = import ./tests/runtime-secrets-vm.nix {
+        pkgs = self.nixosConfigurations.Aliyun.pkgs;
+        homeManager = home-manager.nixosModules.home-manager;
       };
     };
 }

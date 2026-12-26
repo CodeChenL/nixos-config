@@ -3,9 +3,8 @@
 ## 主机信息
 
 - IP：`47.254.93.245`（2026-11-26 自 `47.254.74.103` 迁移；下文历史验收记录保留当时值）
-- 主机名：`ChenAliyun`
-- NixOS：`26.05.20260825.f4f6986`（Xantusia）
-- 内核：`6.18.46`
+- flake 输出名：`Aliyun`，主机名：`ChenAliyun`
+- 仓库基线：NixOS `release-26.11`；实际运行版本以目标机的 `nixos-version` 和 `uname -r` 为准。
 - 磁盘：
   - `/dev/vda1`：191M vfat ESP
   - `/dev/vda2`：39.8G Btrfs
@@ -21,15 +20,16 @@
 备份；不能先启动新版本再补备份。
 
 ```sh
-nixos-rebuild switch \
-  --flake 'path:/home/chen/nixos-config#Aliyun' \
+flock -x /tmp/opencode/remote-47.254.93.245 nixos-rebuild switch \
+  --flake '/home/chen/nixos-config#Aliyun' \
   --target-host root@47.254.93.245
 ```
 
 更新后检查：
 
 ```sh
-ssh root@47.254.93.245 'systemctl is-system-running; systemctl --failed --no-legend'
+flock -x /tmp/opencode/remote-47.254.93.245 ssh root@47.254.93.245 \
+  'systemctl is-system-running; systemctl --failed --no-legend'
 ```
 
 ## Secrets
@@ -42,27 +42,30 @@ ssh root@47.254.93.245 'systemctl is-system-running; systemctl --failed --no-leg
 
 该目录不在 Git 中，远端目录权限为 `700`，敏感文件为 `600`。
 
-Sub2API 管理员密码文件：
+`secrets/sub2api/` 下的 `admin-password`、`database-password`、`jwt-secret`、
+`redis-password`、`totp-encryption-key` 均须是非空单行文件。启动时由 `sub2api-setup`
+校验后导入，不自动生成替代值。**保持 `totp-encryption-key` 与已有密文匹配**，
+不要把它当作普通密码轮换，否则可能无法解密 TOTP、支付或 S3 配置。
 
-```text
-/home/chen/nixos-config/secrets/sub2api/admin-password
-```
+先在目标机的 `/home/chen/nixos-config/secrets/` 完成整批修改，再按上面的
+正常 switch 部署。密钥不经 Git 或 Nix Store 传输。`sub2api-secrets-apply.service`
+在开机和每次 switch 时读取同一批输入快照，不再逐文件触发；五项校验全部通过后才更新。
+本机 PostgreSQL 会核对实际登录状态，角色密码漂移可恢复；Redis 先验证认证，必要时
+重启并再次验证，再让 Sub2API 读取新环境。输入不变时不重启。在日志中看到失败时
+修正原因并再次 switch，不需要另行启动 apply 单元。外部数据库密码仍需另行协调。
 
-Sub2API 的加密密钥（TOTP/支付/S3 等加密使用）必须固定：
-
-```text
-/home/chen/nixos-config/secrets/sub2api/totp-encryption-key
-```
-
-本模块从该文件读取并通过 `TOTP_ENCRYPTION_KEY` 注入服务；源文件缺失时，
-setup 服务会失败，不会自动补建密钥。应用若绕过本模块、在未设置该环境变量
-的情况下启动，可能生成临时密钥，使已有密文或跨实例解密不可用。
+`admin-password` 是 Sub2API 首次建号的初始密码，不能修改数据库中已有管理员的密码。
+同一文件也是 Kiro 管理密钥，`kiro-rs-secrets-apply.service` 会在 switch 时更新它。
+`secrets/kiro-rs/{credentials.json,api-key}` 只用于空状态初始化，已有运行状态和刷新过的
+令牌不被旧种子覆盖。`o6n-openwrt.env` 中的 WireGuard 本机密钥变更在 switch 时原地应用。
+维护期间停止服务后不要中途执行 switch；准备恢复时再切换。协调单元成功后回到 inactive 是正常的。
 
 ## Sub2API
 
-当前配置状态：`services.sub2api.enable = true`。
+当前声明：`services.sub2api.enable = true`，版本 `0.2.32`，使用本机 PostgreSQL/Redis。
+仅更新包时的重载与验收见 [Aliyun 主机说明](../hosts/Aliyun/README.md)。
 
-### 0.2.12 → 0.2.16 数据库变更与升级前备份
+### 升级前备份（以历史 0.2.12 → 0.2.16 迁移为例）
 
 0.2.16 从 0.2.12 升级时会在应用启动阶段依次执行五个仅向前迁移文件：一个删除两个
 `platform` CHECK 约束；一个新增 `groups.i18n` JSONB；一个新建 `gemini_cached_contents`
@@ -80,7 +83,7 @@ systemctl stop sub2api.service
 backup_dir=/var/backups/sub2api
 install -d -m 0700 -o root -g root "$backup_dir"
 umask 077
-backup=$(mktemp "$backup_dir/sub2api-pre-0.2.16-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX.dump")
+backup=$(mktemp "$backup_dir/sub2api-pre-upgrade-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX.dump")
 trap 'rm -f "$backup"' EXIT
 
 if ! sudo -u postgres pg_dump --format=custom --dbname=sub2api >"$backup"; then
@@ -108,8 +111,8 @@ systemctl status postgresql.service redis.service
 ss -lntp | grep 8080
 ```
 
-`sub2api.nix` 模块默认会添加本机 PostgreSQL、Redis、服务账号和防火端口 8080；
-Aliyun 保持该默认行为并额外开放 `5432`、`6379`。ChenIdeaCentre 已设置
+`sub2api.nix` 默认添加本机 PostgreSQL、Redis、服务账号，应用监听 8080。
+Aliyun 的 NixOS 防火墙已关闭，外部访问范围取决于云端安全组。ChenIdeaCentre 已设置
 `services.sub2api.enable = false`，不再运行本地 Sub2API；客户端使用
 `https://api.nenorei.cn/v1`。原有 `externalDatabase = true` 配置仅在重新启用服务时生效。
 
@@ -141,8 +144,7 @@ PGPASSWORD="$DBPW" pg_dump \
 覆盖旧密钥，否则已有密文可能无法解密。密钥从运行时 secret 文件加载，
 不得写入本仓库或 Nix store；两端是否已部署相同密钥需分别验证。
 
-注意：Aliyun 的 `5432` 和 `6379` 向公网开放，当前依赖密码认证；
-如果允许按来源网段收紧，优先用防火墙只放行 ChenIdeaCentre 的公网出口 IP。
+注意：`5432` 和 `6379` 并非仅监听回环地址，需在云端安全组核对实际允许的来源。
 
 ## HTTPS 与证书续签
 
@@ -199,7 +201,16 @@ curl -I https://api.nenorei.cn/kiro/admin
 `security.acme` 的每日 timer 自动执行续签检查，成功更新证书后重新加载 nginx。
 内部 unit 名称随 nixpkgs 版本可能变化，升级时复查初始化和续签服务的依赖关系。
 
-## 单端口 HTTPS / SOCKS5 代理
+## 已停用的代理（历史记录，非部署步骤）
+
+自 2026-11-18 起，`hosts/Aliyun/default.nix` 不再导入 `mixed-proxy.nix` 和 `vless.nix`。
+nginx 的 443 入口只转发至 `127.0.0.1:9443` 的 Web 后端。下列三节只记录旧部署；
+不要照此开放端口、生成凭据或指定订阅代理。当前配置从 [WireGuard](#wireguard) 一节继续。
+
+<details>
+<summary>历史代理配置与验收</summary>
+
+### 单端口 HTTPS / SOCKS5 代理（已停用）
 
 `hosts/Aliyun/mixed-proxy.nix` 在同一个 TCP 端口提供两种代理协议，两者共用同一套认证：
 
@@ -261,7 +272,7 @@ HTTPS 与 SOCKS5 两个入口共用一组凭据：用户名 `chen`，密码是�
 裸 SOCKS5 到代理这一段不加密，协议及口令协商为明文，内容是否加密由应用决定；
 通过 SOCKS5 访问 HTTPS 网站时，网站 TLS 仍由客户端与网站端到端建立。
 
-## 443 端口复用与 SNI 分流
+### 443 代理分流（已停用）
 
 443 由 nginx `stream` 模块 `ssl_preread` 按 SNI 分流，与 web 共用端口，从而降低
 仅按端口识别的特征（仅 TLS，明文 SOCKS5 不可达）。这里没有使用 ECH，ClientHello
@@ -287,7 +298,7 @@ curl --noproxy '' --resolve p.nenorei.cn:443:47.254.93.245 \
   --proxy https://p.nenorei.cn:443 --proxy-user chen https://example.com/
 ```
 
-## VLESS + Reality 代理（8444，新增不替换）
+### VLESS + Reality 代理（8444，已停用）
 
 与 mixed-proxy（8443）并行的新一代代理：xray-core，VLESS + Reality + XTLS-Vision，
 抗主动探测（伪装目标 `www.apple.com:443`，实测其 TLS 航程形态与 xray 26.3.27 的
@@ -363,6 +374,8 @@ nix build --no-link .#checks.x86_64-linux.mixed-proxy
 该 check 覆盖 Rust 库测试、Node 黑盒和真实 PAM 的 VM 验证；VM 使用合成账户密码
 与私有测试证书，不读取真实服务器凭据。云端 EIP 与防火墙的 UDP 连通性仍需
 部署后验收。
+
+</details>
 
 ## WireGuard
 
@@ -461,7 +474,7 @@ systemctl status sub2api.service
 若此次系统回滚不涉及数据库变更，且已确认当前数据库与目标应用兼容，才可使用简写：
 
 ```sh
-ssh root@47.254.93.245 'nixos-rebuild switch --rollback'
+flock -x /tmp/opencode/remote-47.254.93.245 ssh root@47.254.93.245 'nixos-rebuild switch --rollback'
 ```
 
 如果系统已不能登录，请使用阿里云控制台 VNC/串口；NixOS 使用 EFI NVRAM 启动项

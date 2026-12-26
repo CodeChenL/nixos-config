@@ -3,8 +3,8 @@
 # kiro-rs：Anthropic Claude API ⇄ Kiro API 反代，把 Kiro 订阅暴露为
 # Anthropic 兼容端点（/v1/messages、/v1/models）。
 #
-# 凭据（不进 Nix store，运行时位于 /var/lib/kiro-rs；secrets 目录仅作**首次种子**，
-# 之后 token 刷新回写与 /admin 在线修改都以运行时文件为准）：
+# 凭据不进 Nix store。管理密钥由每次 switch 同步；另两个可选种子只初始化
+# /var/lib/kiro-rs 中的空状态，保留之后的 token 刷新和 /admin 在线修改。
 #   - 可选种子：~/nixos-config/secrets/kiro-rs/credentials.json
 #     Kiro OAuth 凭据（refreshToken/expiresAt/authMethod，可从 Kiro IDE 提取，
 #     支持单对象或多凭据数组格式；服务启动后自动刷新并回写）。无种子时以空
@@ -27,6 +27,7 @@ let
   # 管理密钥复用 sub2api 的 admin-password（两服务共享管理口令）
   adminPasswordSourceFile = "${config.users.users.chen.home}/nixos-config/secrets/sub2api/admin-password";
   stateDir = "/var/lib/kiro-rs";
+  pending = "${stateDir}/.restart-required";
 
   ownershipRepair = pkgs.writeShellScript "kiro-rs-ownership-repair" ''
     set -euo pipefail
@@ -85,9 +86,7 @@ let
       fi
     fi
 
-    # 管理密钥复用 sub2api 的 admin-password（kiro.rs 管理面是单密钥认证、
-    # 无用户名概念，常量时间比较 x-api-key/Bearer）。每次 setup 运行时重新读取；
-    # setup 是 RemainAfterExit oneshot，轮换后须 `systemctl restart kiro-rs-setup kiro-rs`。
+    # 每次启动和 switch 都使用本次 LoadCredential 快照。
     if [ ! -s "$CRED_DIR/admin-password" ] || [ "$(cat "$CRED_DIR/admin-password")" = "__NO_SEED__" ]; then
       echo "sub2api admin password source is missing or empty" >&2
       exit 1
@@ -118,8 +117,13 @@ let
             error("kiro-rs API and admin keys must be nonempty after CR/LF normalization")
           else . end
       ' > "$config_tmp"
-    mv -T "$config_tmp" ${stateDir}/config.json
-    chmod 600 ${stateDir}/config.json
+    if ${pkgs.diffutils}/bin/cmp -s "$config_tmp" ${stateDir}/config.json; then
+      chmod 600 ${stateDir}/config.json
+    else
+      # 在替换前标记，直到主进程成功执行后才清除；失败可在下次 switch 重试。
+      ${pkgs.coreutils}/bin/install -m 0600 -T /dev/null ${pending}
+      mv -T "$config_tmp" ${stateDir}/config.json
+    fi
   '';
 in
 {
@@ -188,7 +192,6 @@ in
         User = "kiro-rs";
         Group = "kiro-rs";
         UMask = "0077";
-        RemainAfterExit = true;
         LoadCredential = [
           "credentials-seed:${credentialsSourceFile}"
           "api-key-seed:${apiKeySourceFile}"
@@ -206,6 +209,20 @@ in
       };
     };
 
+    # switch 会重新启动活跃 target 的非驻留 oneshot 依赖。让 setup 先完成，
+    # 不从被主进程 Requires 的 setup 内同步重启主进程。
+    systemd.services.kiro-rs-secrets-apply = {
+      description = "Apply changed kiro-rs configuration";
+      wantedBy = [ "multi-user.target" ];
+      requires = [ "kiro-rs-setup.service" ];
+      after = [ "kiro-rs-setup.service" "kiro-rs.service" ];
+      unitConfig.ConditionPathExists = pending;
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.systemd}/bin/systemctl try-restart kiro-rs.service";
+      };
+    };
+
     systemd.services.kiro-rs = {
       description = "kiro-rs Kiro-to-Anthropic relay";
       after = [ "kiro-rs-setup.service" "network-online.target" ];
@@ -214,10 +231,11 @@ in
       wantedBy = [ "multi-user.target" ];
 
       serviceConfig = {
-        Type = "simple";
+        Type = "exec";
         User = "kiro-rs";
         Group = "kiro-rs";
         ExecStart = "${package}/bin/kiro-rs -c ${stateDir}/config.json --credentials ${stateDir}/credentials.json";
+        ExecStartPost = "${pkgs.coreutils}/bin/rm -f ${pending}";
         WorkingDirectory = stateDir;
         Restart = "on-failure";
         RestartSec = 5;

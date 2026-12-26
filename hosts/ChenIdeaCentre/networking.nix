@@ -38,7 +38,16 @@
   networking.firewall.enable = false;
 
   # ── WireGuard ───────────────────────────────────────────────────
-  # WireGuard 由 NetworkManager 的 ensureProfiles 声明式管理
+  # ensureProfiles 在 switch 时重载磁盘 profile；已连接的接口还要更新运行值。
+  systemd.services.NetworkManager-ensure-profiles.postStart = ''
+    if [ -e /sys/class/net/wg-chen ]; then
+      wg=${pkgs.wireguard-tools}/bin/wg
+      expected=$(printf '%s\n' "$WG_CHEN_PEER2_PRIVATE_KEY" | "$wg" pubkey)
+      if [ "$("$wg" show wg-chen public-key)" != "$expected" ]; then
+        printf '%s\n' "$WG_CHEN_PEER2_PRIVATE_KEY" | "$wg" set wg-chen private-key /dev/stdin
+      fi
+    fi
+  '';
 
   # ── SSH ─────────────────────────────────────────────────────────
   services.openssh = {

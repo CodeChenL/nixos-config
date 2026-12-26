@@ -181,7 +181,7 @@ def main():
             raise SyncError("另一个凭据同步正在运行，请稍后重试") from None
         with private_api(args.opencode, data) as request:
             synchronize(request, keys)
-    print("opencode-auth: V2 数据库同步并校验完成；请重启已运行的 V2 服务/TUI 以刷新缓存", file=sys.stderr)
+    print("opencode-auth: V2 凭据已同步并校验", file=sys.stderr)
 
 
 if __name__ == "__main__":

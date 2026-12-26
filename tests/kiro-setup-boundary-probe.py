@@ -92,9 +92,7 @@ def run_setup_checked(label: str) -> tuple[subprocess.CompletedProcess[str], str
         )
     except subprocess.TimeoutExpired:
         subprocess.run(["systemctl", "stop", unit], capture_output=True, timeout=10)
-        result = subprocess.CompletedProcess(
-            ["systemctl", "start", unit], 124, "", "timeout"
-        )
+        raise
     service_result = systemctl("show", "-p", "Result", "--value", unit)
     return result, service_result
 
@@ -219,7 +217,7 @@ def test_fifo_api_key() -> None:
     # Run setup with timeout - should not hang forever
     try:
         result, service_result = run_setup_checked("FIFO api-key")
-        fifo_rejected = result.returncode != 0
+        fifo_rejected = result.returncode != 0 and service_result == "exit-code"
     except subprocess.TimeoutExpired:
         fifo_rejected = False
     record(

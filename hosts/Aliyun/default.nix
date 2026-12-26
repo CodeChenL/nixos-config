@@ -56,26 +56,31 @@ in
     ];
   };
 
-  # 从 OpenWrt secrets 文件提取 Aliyun 私钥，而不是把密钥写进 Nix store。
-  systemd.services.wireguard-chen.preStart = ''
-    set -euo pipefail
-    source_file=/home/chen/nixos-config/secrets/o6n-openwrt.env
-    destination=/run/secrets/wireguard-chen.key
-    [ -r "$source_file" ] || {
-      echo "missing WireGuard secret source: $source_file" >&2
-      exit 1
-    }
-    install -d -m 0700 "$(dirname "$destination")"
-    key=$(sed -n 's/^WG_CHEN_PEER1_PRIVATE_KEY=//p' "$source_file" | head -n1 | tr -d '\r\n')
-    [ -n "$key" ] || {
-      echo "WG_CHEN_PEER1_PRIVATE_KEY is missing or empty" >&2
-      exit 1
-    }
-    umask 077
-    tmp=$(mktemp /run/secrets/.wireguard-chen.XXXXXX)
-    printf '%s\n' "$key" > "$tmp"
-    mv "$tmp" "$destination"
-  '';
+  # 只改仓库里的私钥时，switch 也会检查；现有接口原地更新，不拆隧道。
+  systemd.services.chen-wireguard-key = {
+    wantedBy = [ "multi-user.target" ];
+    requiredBy = [ "wireguard-chen.service" ];
+    before = [ "wireguard-chen.service" ];
+    serviceConfig.Type = "oneshot";
+    path = [ pkgs.wireguard-tools pkgs.gnused ];
+    script = ''
+      set -euo pipefail
+      umask 077
+      source_file=${lib.escapeShellArg "${config.users.users.chen.home}/nixos-config/secrets/o6n-openwrt.env"}
+      destination=/run/secrets/wireguard-chen.key
+      install -d -m 0700 /run/secrets
+      tmp=$(mktemp /run/secrets/.wireguard-chen.XXXXXX)
+      trap 'rm -f "$tmp"' EXIT
+      key=$(sed -n 's/^WG_CHEN_PEER1_PRIVATE_KEY=//p' "$source_file" | tr -d '\r')
+      [[ -n $key && $key != *$'\n'* ]] || { echo "Expected a single WireGuard key" >&2; exit 1; }
+      printf '%s\n' "$key" > "$tmp"
+      expected=$(wg pubkey < "$tmp")
+      if [ -e /sys/class/net/chen ] && [ "$(wg show chen public-key)" != "$expected" ]; then
+        wg set chen private-key "$tmp"
+      fi
+      mv -fT "$tmp" "$destination"
+    '';
+  };
 
   # Sub2API 已启用；使用本机 PostgreSQL/Redis 后端。
   services.sub2api.enable = true;
@@ -136,10 +141,7 @@ in
     fi
   '';
 
-  services.redis.servers."" = {
-    bind = "0.0.0.0";
-    requirePassFile = "${config.users.users.chen.home}/nixos-config/secrets/sub2api/redis-password";
-  };
+  services.redis.servers."".bind = "0.0.0.0";
 
   services.openssh = {
     enable = true;
