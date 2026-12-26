@@ -21,7 +21,8 @@
 
 let
   enableOmo = false;
-  # Ponytail 插件控制开关：true 表示安装插件并在激活时重算 hook trust；
+  # Ponytail 插件控制开关：true 表示从 Nix 固定的发布 revision 安装，
+  # 且仅对官方参考安装逐内容一致的 hooks 写入声明/内容双哈希信任；
   # 改为 false 后下次 rebuild 会从 config.toml 移除 ponytail 段。
   enablePonytail = true;
 
@@ -95,7 +96,7 @@ lib.mkIf codexDesktopEnabled {
   home.activation = {
     # config.toml 物化成**可写的普通文件**（不是只读软链接），因为 Codex 桌面端会
     # 直接往里写设置（模型选择、mcp_servers 等）。所以只在渲染模板发生变化时覆盖，
-    # 更新模板时备份原文件并保留 Codex 的 hook 信任记录；模板未变时保留 GUI 编辑。
+    # 更新模板时只保留上一版和 Codex 的 hook 信任记录；不清理旧时间戳备份。
     materializeCodexConfig = lib.hm.dag.entryAfter [ "createCodexAuth" ] ''
       CONFIG_DIR="$HOME/.codex"
       CONFIG="$CONFIG_DIR/config.toml"
@@ -118,31 +119,35 @@ lib.mkIf codexDesktopEnabled {
           if $DIFFUTILS/cmp -s "$TEMPLATE" "$CONFIG"; then
             printf '%s\n' "$NEW_HASH" > "$STAMP"
           else
-            BACKUP="$CONFIG_DIR/config.toml.hm-bak.$($COREUTILS/date +%Y%m%d%H%M%S).$($COREUTILS/date +%N)"
-            $COREUTILS/cp -p "$CONFIG" "$BACKUP"
-            ${configPython}/bin/python3 - "$TEMPLATE" "$BACKUP" "$CONFIG" <<'PY'
+            ${configPython}/bin/python3 - "$TEMPLATE" "$CONFIG" <<'PY'
       from pathlib import Path
       from tempfile import NamedTemporaryFile
       import sys
 
       import tomlkit
 
-      template, backup, target = map(Path, sys.argv[1:])
+      template, target = map(Path, sys.argv[1:])
+      original = target.read_bytes()
       config = tomlkit.parse(template.read_text(encoding="utf-8"))
-      previous = tomlkit.parse(backup.read_text(encoding="utf-8"))
+      previous = tomlkit.parse(original.decode("utf-8"))
       states = previous.get("hooks", {}).get("state", {})
       if states:
           configured = config.setdefault("hooks", tomlkit.table()).setdefault("state", tomlkit.table())
           for key, state in states.items():
               configured.setdefault(key, state)
 
-      with NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent, delete_on_close=False) as temp:
-          temp.write(tomlkit.dumps(config))
-          temp.close()
-          Path(temp.name).replace(target)
+      def write_atomic(path, data):
+          with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as temp:
+              temp.write(data)
+              temp.close()
+              Path(temp.name).replace(path)
+
+      rendered = tomlkit.dumps(config).encode("utf-8")
+      write_atomic(target.with_name("config.toml.hm-bak.latest"), original)
+      write_atomic(target, rendered)
       PY
             printf '%s\n' "$NEW_HASH" > "$STAMP"
-            printf '%s\n' "codex config.toml template changed; previous file backed up as config.toml.hm-bak.*" >&2
+            printf '%s\n' "codex config.toml template changed; previous file retained as config.toml.hm-bak.latest" >&2
           fi
         else
           printf '%s\n' "codex config.toml template unchanged; keeping local edits" >&2

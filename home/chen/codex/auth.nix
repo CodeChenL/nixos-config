@@ -15,14 +15,11 @@
 
     if [ -f "$AUTH" ] && ${pkgs.jq}/bin/jq -e 'has("tokens") or has("account_id") or .auth_mode == "chatgpt"' "$AUTH" >/dev/null 2>&1; then
       printf '%s\n' "Codex ChatGPT auth detected; preserving OAuth credentials." >&2
+    elif [ ! -e "$SOURCE" ] && [ ! -L "$SOURCE" ]; then
+      # Missing credentials are optional on hosts that have not synced them.
+      # Preserve any existing API-key auth and continue later activation entries.
+      printf '%s\n' "Codex API key source is missing; preserving existing authorization and skipping auth update." >&2
     else
-      # This is embedded in Home Manager's shared activation script: exiting
-      # here would skip every later activation entry, including OMO install.
-      if [ ! -e "$SOURCE" ]; then
-      printf '%s\n' "Codex API key source is missing." >&2
-      exit 1
-    fi
-
     if [ -L "$SOURCE" ]; then
       printf '%s\n' "Codex API key source must not be a symlink." >&2
       exit 1

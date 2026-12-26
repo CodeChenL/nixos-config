@@ -27,7 +27,7 @@ let
       else
         # 这里**不能**用 `exit 0`：HM 把所有 home.activation 片段拼进同一个
         # `set -eu` 脚本，exit 会中止后续 activation（实测被跳过的是
-        # trustPonytailHooks / writeClashProxyScript / writeHtoprc）并让末尾的
+        # trustPonytailHooks（固定源校验）/ writeClashProxyScript / writeHtoprc）并让末尾的
         # GC root 不更新（current-home 停在旧代数）。
         printf '%s\n' "Desktop mcp-helper-reaper feature is absent; skipping user hook trust" >&2
       fi

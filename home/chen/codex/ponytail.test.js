@@ -6,45 +6,34 @@ const test = require("node:test");
 const path = require("node:path");
 
 const nixSource = fs.readFileSync(path.join(__dirname, "ponytail.nix"), "utf8");
+const installBlock = nixSource.match(
+  /installPonytail = lib\.hm\.dag\.entryAfter \[ "materializeCodexConfig" \] ''(?<body>.*?)\n\s*'';/su,
+)?.groups?.body;
 const trustBlock = nixSource.match(
   /trustPonytailHooks = lib\.hm\.dag\.entryAfter \[ "installPonytail" \] ''(?<body>.*?)\n\s*'';/su,
 )?.groups?.body;
+const referenceBlock = nixSource.match(
+  /ponytailReference = pkgs\.runCommand[^'']*''(?<body>.*?)\n\s*'';/su,
+)?.groups?.body;
 
-test("trustPonytailHooks uses the installed Ponytail version", () => {
-  assert.ok(trustBlock, "the Ponytail trust activation must be present");
-  assert.match(
-    trustBlock,
-    /\$\{pkgs\.master\.codex\}\/bin\/codex plugin list --marketplace \$\{lib\.escapeShellArg ponytailMarketplaceName\} --json/u,
-    "the trust activation must query only the Ponytail marketplace",
-  );
-  assert.match(
-    trustBlock,
-    /\|\s*\$\{pkgs\.jq\}\/bin\/jq -er/u,
-    "the installed plugin list must be parsed with the packaged jq",
-  );
-  assert.match(
-    trustBlock,
-    /--arg pluginId \$\{lib\.escapeShellArg ponytailPluginId\}/u,
-    "the Ponytail plugin id must be passed to jq via --arg",
-  );
-  assert.match(
-    trustBlock,
-    /\.installed\[\].*?\.pluginId\s*==\s*\$pluginId.*?\.installed\s*==\s*true/su,
-    "the query must select the installed Ponytail entry by plugin id",
-  );
-  assert.match(
-    trustBlock,
-    /\(\.version\s*\|\s*type\)\s*==\s*"string".*?\(\.version\s*\|\s*length\)\s*>\s*0/su,
-    "the query must require a non-empty string version",
-  );
-  assert.match(
-    trustBlock,
-    /if\s+length\s*==\s*1\s+then\s+\.\[0\]\.version\s+else\s+error\(/su,
-    "the query must reject missing or ambiguous installed entries",
-  );
-  assert.doesNotMatch(
-    trustBlock,
-    /MARKETPLACE_PLUGIN_ROOT|\.codex-plugin\/plugin\.json/u,
-    "the trust activation must not read the stale marketplace manifest",
-  );
+test("Ponytail uses a fixed verified release and local Nix marketplace", () => {
+  assert.match(nixSource, /ponytailPluginVersion = "5\.4\.0"/u);
+  assert.match(nixSource, /4b36f09c2754e7663f93afe1ee8b79b684e59356/u);
+  assert.match(nixSource, /025qyfsiymgrwvi9rhg39v0j14ji998xmdsvqh8ca8zlw4rlkm4h/u);
+  assert.match(nixSource, /source_type = "local"/u);
+  assert.match(nixSource, /\.plugins\[0\]\.source = \{ source: "local", path: "\." \}/u);
+  assert.doesNotMatch(nixSource, /ref = "main"|--ref main|plugin marketplace add/);
+});
+
+test("Ponytail builds its official reference in Nix and only verifies during activation", () => {
+  assert.ok(installBlock, "the official install activation must exist");
+  assert.ok(referenceBlock, "the Nix-built official reference must exist");
+  assert.ok(trustBlock, "the pinned trust activation must exist");
+  assert.match(installBlock, /codex plugin add \$\{ponytailPluginId\}/u);
+  assert.match(referenceBlock, /export HOME="\$TMPDIR"/u);
+  assert.match(referenceBlock, /export CODEX_HOME="\$TMPDIR"/u);
+  assert.match(referenceBlock, /codex plugin add \$\{ponytailPluginId\}/u);
+  assert.match(referenceBlock, /plugins\/cache\/\$\{ponytailMarketplaceName\}.*?\/\." "\$out\/"/su);
+  assert.match(trustBlock, /\$\{ponytailReference\}/u);
+  assert.doesNotMatch(trustBlock, /codex plugin add|mktemp|REFERENCE_HOME|REFERENCE_ROOT/u);
 });
