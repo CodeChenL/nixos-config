@@ -2,8 +2,8 @@
 name: lore-mail
 description: >
   通过 b4 与 lei 直接搜索、查看、下载 lore.kernel.org / public-inbox
-  邮件列表内容的工作流。适用于 Linux kernel patch/thread 调研、补丁串下载、
-  邮件上下文查看；默认不建立本地镜像或全文索引。
+  邮件列表内容，也用于 Linux 内核发补丁、回复评审、报告实测问题和提供修复 diff。
+  默认全文行间回复、核对签署、生成并预演 git send-email / Thunderbird 草稿。
 metadata: { "openclaw": { "emoji": "✉️", "requires": { "bins": ["bash", "b4", "lei", "jq", "timeout", "head"]}}}
 ---
 
@@ -20,6 +20,7 @@ metadata: { "openclaw": { "emoji": "✉️", "requires": { "bins": ["bash", "b4"
 | 获取可应用补丁串 | `b4 am` | 生成可 `git am` 的 mbox 和 cover |
 | 直接应用补丁串 | `b4 shazam` | 仅在用户明确要求应用 patch 时使用 |
 | 比较补丁版本 | `b4 diff` | 需要已知某个版本的 Message-ID |
+| 发补丁、回复补丁或报告实测结果 | 见「补丁邮件与行间回复」 | 准备纯文本草稿，不直接发信 |
 
 必须优先使用 `lei` + `b4`。不要默认使用 `public-inbox-clone`、`public-inbox-fetch`、`grokmirror` 或 `git clone --mirror`，除非用户明确要求本地镜像/索引。
 
@@ -35,6 +36,41 @@ metadata: { "openclaw": { "emoji": "✉️", "requires": { "bins": ["bash", "b4"
 - 首轮搜索不使用 `-t`/`--threads`。先选择 Message-ID，再用 `b4` 获取完整 thread。
 - 下载内容放入 `/tmp/opencode` 或用户指定目录，避免污染仓库。
 - 运行 `b4 shazam`、`git am`、`git apply` 等会修改工作树的命令前，必须得到用户明确授权。
+
+## 补丁邮件与行间回复
+
+### 选对邮件，保留完整上下文
+
+1. 先查最新版和已有讨论。针对某片的反馈，回复那一封 `[PATCH … N/M]`，不是封面、整串或转发。用 `b4 mbox -C --single-message -o - '<message-id>'` 取原信，核对版本、主题和 `Message-ID`。保留原信，另写草稿。
+2. **默认完整引用该封补丁，在相关代码段后就地回复，再继续引用后文。不要只摘一行，不要顶贴或把所有意见堆在全文末尾。** 这是用户的偏好；内核指南通常建议裁剪无关引用。遇到列表大小限制或维护者要求时先说明，不静默截断。
+3. 用邮件解析器解码 MIME（包括 quoted-printable 软换行和 `=3D`），从正文首行到末行逐行加 `> `，空行用 `>`。保留提交说明、原作者签署链、diffstat、**全部文件和 hunk**、制表符和尾部；不引用投递头、mbox 分隔行或其他邮件。不要凭终端预览重打长补丁。
+4. 在相关逻辑块结束处断开引用，空一行，写不带 `>` 的英文反馈，再空一行恢复引用。多个问题各自就地回复。核验时去掉新增段落及每行一层引用前缀，应能还原完整原正文（只统一换行符）。
+5. Reply All：保留原发件人、实际补丁作者、列表及相关 To/Cc，按地址去重、排除自己，核对 `Reply-To`。主题只加一次 `Re:`；`In-Reply-To` 指向所回复单片的 `Message-ID`，`References` 沿用原链并追加该 ID 一次。不要复用原信自己的 `Message-ID`。
+
+### 报告、补丁与默认签名
+
+- 实测反馈交代硬件、基线、额外改动、原版故障、最小对照、复现次数及未测范围。区分诊断版观测与无插桩版验证，不把推测写成事实。原版失败、修改后才通过，不给原版加 `Tested-by`。
+- 在审系列可请作者把改动折入下一版。只提供一个首选的实测 diff，说明基于哪个版本、影响范围及待确认项；不要代作者发新版，或拿本地回移提交冒充上游 `Fixes:`。在完整引用之后，以未引用的 `---` 分隔，附上**不加 `>`** 的原生内核路径 diff，逐字节比对实测补丁。不要附 `.ko`、压缩包或 Debian 的 `src/` 前缀。
+- 默认发件人 `Jiali Chen <chenjiali@radxa.com>`。普通评审回复默认在自己的末段落款 `Best regards,` 换行 `Jiali Chen`。本人提交的补丁默认带上 `Signed-off-by: Jiali Chen <chenjiali@radxa.com>`，在本人说明后、未引用的 `---` 前独占一行；不要重复或把引用里的签署当成本人的签署。
+- `Signed-off-by` 是本人对该补丁的 DCO 认证，不是普通落款或 GPG 签名。本人审核后导出补丁时沿用 `home/chen/git.nix` 的 `format.signoff` 默认值；组装邮件时原样保留本人已签署的行。若尚未签署，明确提示本人补签，AI 不代签。按目标树 `Documentation/process/coding-assistants.rst` 和 `generated-content.rst` 说明实际工具辅助。
+- 独立投稿或自己重发新版时另开线程，不引用旧补丁全文。按子系统约定写 `[PATCH …]` / `[RFC …]`，核对维护者、版本、变更说明、依赖、构建与测试、`checkpatch.pl`。
+
+### 预演与交付
+
+交付含完整邮件头和正文的纯文本 `.eml`，不要把只有正文的 `.txt` 当作邮件。显式写 `MIME-Version: 1.0`、`Content-Type: text/plain; charset=UTF-8; format=fixed` 和 `Content-Transfer-Encoding: 8bit`，按 UTF-8 写入；即使回复全是英文，原补丁也可能含非 ASCII 字符。重新解析草稿验证引用和 diff。
+
+给出绝对路径，避免换仓库后文件名被 Git 解析为 revision。以下仅适用于**已写好线程头和收件人的回复**：
+
+```bash
+test -s "$eml" && git -C "$repo" send-email --dry-run --no-thread \
+  --no-to --no-cc --no-bcc --suppress-cc=self --suppress-cc=body "$eml"
+```
+
+`repo` 和 `eml` 均用实际绝对路径。检查预演只生成一封信，逐项比对发件人、实际 `RCPT TO` 集合、主题和两个线程头；不要再传 `--in-reply-to`。`Dry-OK` 不代表 SMTP 已配置或邮件已投递。
+
+需要 Thunderbird 时，另存草稿副本，在邮件头加入 `X-Unsent: 1`。用 `thunderbird -file "$draft"` 打开撰写窗口，核对发送账户、线程、收件人及纯文本格式；关闭自动折行和 `format=flowed`，防止破坏 diff。不要读取密码，不点击发送。是否签署与是否发送是两件事；默认停在预演或草稿，由本人审核发送。
+
+参考：[内核投稿规范](https://docs.kernel.org/process/submitting-patches.html)、[邮件客户端设置](https://docs.kernel.org/process/email-clients.html)、[linux-wireless 投稿规范](https://wireless.docs.kernel.org/en/latest/en/developers/documentation/submittingpatches.html)。
 
 ## 前置检查
 
