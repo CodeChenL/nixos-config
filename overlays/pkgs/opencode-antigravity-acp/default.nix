@@ -9,17 +9,18 @@
 #
 # 上游行为（README + 源码核对过）：
 #   * 主入口 exports["."] = ./src/index.ts，是 **TypeScript 源码**，由 opencode
-#     的 Bun 运行时直接加载；只有 ./gui-experimental 是编译好的 CJS。
+#     的 Bun 运行时直接加载；GUI 入口为 Psychoscript gui/plugin.toml + gui/init.ts
+#     （OpenCode 2.6.7 起不再支持旧 .cjs GUI bundle）。
 #   * 只拉起官方 `agy acp --stdio --process-per-session`，不抽 OAuth token、
 #     不伪造 IDE 头、不打私有 HTTP 端点。
-#   * 前置：opencode >= 2.3.2（本仓库 opencode-v2 2.6.6 满足）+ agy 已装并登录
+#   * 前置：opencode >= 2.3.2（本仓库 opencode-v2 2.6.7 满足）+ agy 已装并登录
 #     （home/chen/packages-cli.nix 的 programs.antigravity-cli 提供；找不到时
 #     可用 AGY_BIN 指定绝对路径）。
 #   * 合规：Antigravity 团队口径（antigravity-cli#1701）是「不修改的 acp runtime
 #     + 单用户交互式开发」才合规；Code Mode（opencode 驱动工具循环）在消费者
 #     账号下有争议，需要时切 Pure ACP 或改用 GEMINI_API_KEY 认证路径。
 #
-# 版本固定在包含上游 PR #12/#13/#7 的 main commit e3818c96（npm 0.2.2 尚未发布），
+# 版本固定在包含上游 PR #12/#13/#7 的 main commit e3818c96（npm 0.2.2 尚未包含这些修复），
 # 并在本地 backport 上游未合并 PR：
 #   #8  Linux flock 会话单写锁
 #   #14 权限请求校验并强制 allow_once
@@ -37,10 +38,12 @@
 #   #33 延迟 ACP worker 启动到首个真实 turn
 #   #34 并发 OAuth 个人登录门控，避免重复弹窗
 #   #35 Code Mode 默认启用 OpenCode shell 控件（权限/工具目录重构）
-# 合并后的源码差异见 upstream-fixes.patch，基于 e3818c96 通过全部 160 项上游测试、
-# typecheck 与 build。
+#   #36 迁移 GUI 到 OpenCode 2.6.7 的 Psychoscript gui/plugin.toml API
+# 合并后的源码差异见 upstream-fixes.patch 与 pr36-gui-psychoscript.patch；
+# 本地补充 primary 排队后的取消复检及 GUI 写入排序。
+# 升级时使用与宿主匹配的 @opencode/plugin 运行 bun test 和两份 tsconfig 的类型检查。
 let
-  version = "0.2.2-unstable-2026-12-07";
+  version = "0.2.2-unstable-2026-12-26";
   rev = "e3818c966bbcf5e9d18e8bfd7ca5a8a25999c1e6";
 in
 prev.runCommand "opencode-antigravity-acp-${version}.tgz"
@@ -58,14 +61,17 @@ prev.runCommand "opencode-antigravity-acp-${version}.tgz"
     cp -r $src work
     chmod -R u+w work
     patch --directory=work --strip=1 --batch < ${./upstream-fixes.patch}
+    patch --directory=work --strip=1 --batch < ${./pr36-gui-psychoscript.patch}
 
     # 只打包 npm tarball 的发布文件（package.json files 字段），保持顶层 package/ 布局。
     mkdir package
-    cp -r work/src work/dist package/
+    cp -r work/src work/gui package/
     cp work/package.json work/README.md work/LICENSE package/
-    # 主入口是 TS 源码（node --check 过不了），这里只校验 CJS 产物与入口存在。
-    node --check package/dist/gui-experimental.cjs
+    # 主入口与 GUI 入口均为 TS/TOML 源码，OpenCode 运行期加载；校验入口存在与 JSON 可解析。
+    node -e 'JSON.parse(require("node:fs").readFileSync("package/package.json", "utf8"))'
     test -f package/src/index.ts
     test -f package/src/rpc.ts
+    test -f package/gui/plugin.toml
+    test -f package/gui/init.ts
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - package | gzip -n > $out
   ''

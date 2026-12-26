@@ -3,7 +3,7 @@
 {
   # Antigravity CLI（Google 的 Go TUI agent 客户端，命令名 agy）。
   # 走 HM 声明式模块以便后续 settings/skills/MCP 全部进 Nix；包复用
-  # nixpkgs-unstable 的构建逻辑，并在 overlay 中把二进制更新到上游 1.6.2。
+  # nixpkgs-unstable 的构建逻辑，并在 overlay 中把二进制更新到上游 1.6.5。
   # 注意：agy 本体在 /nix/store 只读，
   # 官方 install.sh 的自升级路径（~/.local/bin）天然失效，无需额外禁用。
   programs.antigravity-cli = {
@@ -21,7 +21,7 @@
     # `reclaude setup -y --base-url https://www.recode.cat` —— setup 会下载
     # 上游 Claude Code、建命令别名并改用户 PATH，只能在运行期做。
     reclaude
-    # opencode v2：nixpkgs master 的 bun 配方跟踪上游 2.6.6 + opencode2 兼容名
+    # opencode v2：nixpkgs master 的 bun 配方跟踪上游 2.6.7 + opencode2 兼容名
     # （见 overlays/pkgs/opencode-v2）。稳定通道 26.11 的 opencode 本身已是 v2，
     # 两者 bin/opencode 同名冲突，必须替换而非并存；opencode2 是给旧脚本留的兼容入口。
     opencode-v2

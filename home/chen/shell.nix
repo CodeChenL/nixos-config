@@ -17,6 +17,46 @@
     fi
   '';
 
+  # 不放在 plugins/ 下：只有 `opencode-caps 500k` 显式选择时才加载。
+  # 跟随 OpenCode 2.6.7 的 openai-context-caps，限制输入并为回复留出空间。
+  # 仅修改本次运行的模型对象，切换策略无需覆盖或回滚用户的 limit。
+  xdg.configFile."opencode/nixos-gpt-500k".source = pkgs.writeTextDir "server.js" ''
+    export default {
+      id: "nixos.gpt-500k",
+      async setup(ctx) {
+        // OpenCode 2.6.7 先折叠 provider，再构建模型。ConfigProviderPlugin
+        // 会为显式 limit（即使只配一个字段）替换整个 limit 对象。
+        // 比较 provider 中的原始引用，不比较 model editor 的可写副本。
+        const defaults = new Map();
+        await ctx.provider.transform((providers) => {
+          defaults.clear();
+          for (const [id, model] of providers.get("openai")?.models ?? []) {
+            defaults.set(id, model.limit);
+          }
+        });
+        await ctx.model.transform((editor) => {
+          const source = editor.provider.get("openai")?.models;
+          for (const model of editor.list("openai")) {
+            if (!model.id.startsWith("gpt-") || (model.type ?? "chat") !== "chat") continue;
+            if (defaults.has(model.id)) {
+              if (defaults.get(model.id) !== source?.get(model.id)?.limit) continue;
+            } else {
+              // 别名继承的是深拷贝。只限制仍沿用目录窗口的别名，
+              // 不给自定义模型猜测上限，也不截断用户指定的部分字段。
+              const base = defaults.get(model.modelID);
+              if (!base || ["context", "input", "output"].some((k) => base[k] !== model.limit[k])) continue;
+            }
+            const { context, input, output } = model.limit;
+            const window = input && context ? Math.min(input, context) : input || context;
+            if (!(window > 500000)) continue;
+            model.limit.input = 500000;
+            if (context) model.limit.context = Math.min(context, 500000 + (output || 0));
+          }
+        });
+      },
+    };
+  '';
+
   programs.bash = {
     enable = true;
     historyControl = [ "ignoredups" ];
@@ -108,19 +148,25 @@
         _flash_url "$1" "$2" "${pkgs.coreutils}/bin/cat"
       }
 
-      # 开关 OpenCode 的 openai-context-caps 插件（改了 ~/.config/opencode/opencode.jsonc
+      # 控制 OpenCode 的 GPT 上下文策略（改了 ~/.config/opencode/opencode.jsonc
       # 后 OpenCode 会自动热重载；支持带注释的 JSONC，修改时规范化为 JSON）。
-      # 用法：opencode-caps on|off|toggle|status
+      # 用法：
+      #   on     启用内置 openai-context-caps 插件（GPT caps active）
+      #   off    禁用内置限额，保留手工配置
+      #   500k   用本地插件限制 GPT 输入上限，不放大小窗口，不改用户 limit
+      #   toggle 在内置插件启用/禁用之间切换
+      #   migrate-500k  确认旧版写入的 500000/500000 配对后显式迁移
+      #   status 查看当前状态
       opencode-caps() {
         local node=${pkgs.nodejs}/bin/node
-        local f="$HOME/.config/opencode/opencode.jsonc"
+        local f="''${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.jsonc"
         local r="-opencode.provider.openai-context-caps"
         local cmd="status"
         [ $# -gt 0 ] && cmd="$1"
         case "$cmd" in
-          on|off|toggle|status) ;;
+          on|off|500k|migrate-500k|toggle|status) ;;
           *)
-            echo "usage: opencode-caps <on|off|toggle|status>" >&2
+            echo "usage: opencode-caps <on|off|500k|migrate-500k|toggle|status>" >&2
             return 2
             ;;
         esac
@@ -128,6 +174,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const [file, plugin, cmd] = process.argv.slice(2);
+const localCap = "./nixos-gpt-500k";
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function parseJsonc(text) {
   let stripped = "";
@@ -205,31 +254,51 @@ if (exists) {
     console.error("opencode-caps: " + file + " is not valid JSONC: " + error.message);
     process.exit(1);
   }
-  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+  if (!isObject(data)) {
     console.error("opencode-caps: " + file + " must contain a JSON object");
     process.exit(1);
   }
 }
-const plugins = Array.isArray(data.plugins) ? data.plugins : [];
+if (data.plugins !== undefined && !Array.isArray(data.plugins)) {
+  console.error("opencode-caps: plugins 必须是数组，未修改配置");
+  process.exit(1);
+}
+const plugins = data.plugins ?? [];
 const disabled = plugins.includes(plugin);
+const legacy = Object.entries(data.providers?.openai?.models ?? {}).filter(([id, entry]) =>
+  id.startsWith("gpt-") && entry?.limit?.context === 500000 && entry.limit.input === 500000);
+if (legacy.length && cmd !== "migrate-500k") {
+  console.error("保留 " + legacy.length + " 组已有 500000/500000 限额。确认全为旧工具生成后可运行 opencode-caps migrate-500k。");
+}
 if (cmd === "status") {
-  console.log(disabled
-    ? "openai-context-caps: disabled (full models.dev window)"
-    : "openai-context-caps: enabled (GPT caps active)");
+  console.log("openai-context-caps: " + (plugins.includes(localCap) ? "500k" : disabled ? "off" : "on"));
+  if (legacy.length) console.log(legacy.map(([id]) => id).join(", "));
   process.exit(0);
 }
-let next = data;
-let changed = false;
-const action = cmd === "toggle" ? (disabled ? "on" : "off") : cmd;
-if (action === "on" && disabled) {
-  next = { ...data, plugins: plugins.filter((entry) => entry !== plugin) };
-  if (next.plugins.length === 0) delete next.plugins;
-  changed = true;
-} else if (action === "off" && !disabled) {
-  next = { ...data, plugins: [...plugins.filter((entry) => entry !== plugin), plugin] };
-  changed = true;
+const action = cmd === "toggle" ? (disabled ? "on" : "off") : cmd === "migrate-500k" ? "500k" : cmd;
+if (action === "500k" && !fs.existsSync(path.resolve(path.dirname(file), localCap, "server.js"))) {
+  console.error("opencode-caps: 未找到 Home Manager 部署的 500k 插件，未修改配置");
+  process.exit(1);
 }
-if (changed) {
+const before = JSON.stringify(data);
+if (cmd === "migrate-500k" && legacy.length) {
+  const models = data.providers.openai.models;
+  for (const [id, entry] of legacy) {
+    delete entry.limit.context;
+    delete entry.limit.input;
+    if (!Object.keys(entry.limit).length) delete entry.limit;
+    if (!Object.keys(entry).length) delete models[id];
+  }
+  if (!Object.keys(models).length) delete data.providers.openai.models;
+  if (!Object.keys(data.providers.openai).length) delete data.providers.openai;
+  if (!Object.keys(data.providers).length) delete data.providers;
+}
+const nextPlugins = plugins.filter((entry) => entry !== plugin && entry !== localCap);
+if (action !== "on") nextPlugins.push(plugin);
+if (action === "500k") nextPlugins.push(localCap);
+if (nextPlugins.length === 0) delete data.plugins;
+else data.plugins = nextPlugins;
+if (before !== JSON.stringify(data)) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   let mode = 0o600;
@@ -238,20 +307,18 @@ if (changed) {
   } catch {}
   const tmp = file + ".tmp-" + process.pid;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", { mode });
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode, flag: "wx" });
     fs.renameSync(tmp, file);
   } catch (error) {
-    try { fs.unlinkSync(tmp); } catch {}
+    if (error.code !== "EEXIST") try { fs.unlinkSync(tmp); } catch {}
     console.error("opencode-caps: failed to update " + file + ": " + error.message);
     process.exit(1);
   }
 }
-console.log(action === "on"
-  ? "openai-context-caps enabled (GPT caps active)"
-  : "openai-context-caps disabled (full models.dev window)");
+console.log("openai-context-caps: " + action);
 NODE
       }
-      complete -W "on off toggle status" opencode-caps
+      complete -W "on off 500k migrate-500k toggle status" opencode-caps
     '';
   };
 }

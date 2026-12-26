@@ -9,8 +9,8 @@
 #     libpulseaudio / libxcb），并强制 PATH 带 ripgrep、内嵌 models.dev 数据
 #     （OPENCODE_DISABLE_MODELS_FETCH）——这几点自打包版都缺。
 #
-# 版本：上游 2.6.6。本仓库锁定的 nixpkgs-master 仍偏旧，这里沿用其 bun
-# 构建配方，更新 tag 与源码 hash；bunDeps 输出与 2.6.4 相同。
+# 版本：上游 2.6.7。本仓库锁定的 nixpkgs-master 仍偏旧，这里沿用其 bun
+# 构建配方，更新 tag 与源码 hash；bunDeps 输出与 2.6.4/2.6.6 相同（与 nixpkgs master 一致）。
 #
 # 兼容名：官方包只提供 bin/opencode；稳定通道 26.11 的 opencode 本身已是 v2，两者
 # bin/opencode 同名冲突（必须替换而非并存，见 packages-cli.nix）。历史自打包版同时
@@ -21,12 +21,12 @@
 let
   # master 由 overlays/default.nix 注入到 final（不是 prev）：overlay 自身的产出
   # attrset，用 final.master 才能拿到；用 prev.master 会报 attribute missing。
-  version = "2.6.6";
+  version = "2.6.7";
   src = final.master.fetchFromGitHub {
     owner = "anomalyco";
     repo = "opencode";
     tag = "v${version}";
-    hash = "sha256-auOGbFQFl1APLnj6zF1GBdrsuwi7ee1/k46HgS/+O/4=";
+    hash = "sha256-pkiPyOek0zTL6rzXarDC2mvJOozJckXx/H6IpHxELoc=";
   };
   # 目录快照改用仓库锁定的 models-dev 输入（TOML 源 -> upstream models-dev 构建产物），
   # 避免 OpenCode 内嵌快照落后于新增模型（例如 MiniMax Token Plan 的 DeepSeek-Flash）。
@@ -98,8 +98,8 @@ let
 
     src = final.master.fetchurl {
       url = "https://github.com/anomalyco/opencode/releases/download/v${version}/opencode-linux-x64.tar.gz";
-      # 官方 release SHA256SUMS：66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e
-      hash = "sha256-Zsk5UFovAxJK++RyUBvkGasSxBRYVjrgmTLIvGqlBy4=";
+      # 官方 release SHA256SUMS：528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217
+      hash = "sha256-Uoyo8x4SYKwS46GJgidjf+xSVP0ChvC1bb50C4uochc=";
     };
 
     dontUnpack = true;
@@ -187,7 +187,8 @@ prev.symlinkJoin {
 
   # 保留上游 meta 的关键字段，便于 nixpkgs 的检查与 `nix run` 推断 mainProgram。
   passthru = {
-    inherit (upstream) version;
+    # Rune 桌面从同一份源码构建，并将这里的 CLI 作为 sidecar。
+    inherit (upstream) version src;
     mainProgram = "opencode";
   };
 

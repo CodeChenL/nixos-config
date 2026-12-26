@@ -1,16 +1,16 @@
 { final, prev, ... }:
 
 let
-  # 3.0.9 = commit 6876d19（2026-12-21，上游 HEAD）。
-  version = "3.0.9";
+  # 3.0.10 + PR #2074（content-filter 同模型 CONTINUE 重试；commit 0e3478f）。
+  version = "3.0.10";
   bun = final.unstable.bun;
   # 宿主（opencode-v2）编译期 catalog：github.com/anomalyco/opencode 的
   # package.json → workspaces.catalog。@opentui/* 与 solid-js 由 TUI 宿主与插件
   # 共享进程全局状态（OPENTUI_* 环境变量注册表），必须与宿主内嵌版本完全一致，
   # 否则 TUI 插件加载时报 "already registered with different configuration"。
-  # 当前对应 opencode 2.6.6 的 catalog（@opentui 0.9.18 / solid-js 1.9.17）。
+  # 当前对应 opencode 2.6.7 的 catalog（@opentui 0.9.18 / solid-js 1.9.17）。
   # 注意：hostCatalog 必须与实际宿主版本一致；opencode 2.4.4 是 0.9.12、
-  # 2.4.5 是 0.9.13、2.6.4/2.6.6 是 0.9.18，solid-js 这几版未动。
+  # 2.4.5 是 0.9.13、2.6.4/2.6.6/2.6.7 是 0.9.18，solid-js 这几版未动。
   # 升级宿主版本时须按对应 tag 的 package.json 同步更新这三个值。
   hostCatalog = {
     "@opentui/core" = "0.9.18";
@@ -18,9 +18,9 @@ let
     "solid-js" = "1.9.17";
   };
   src = prev.fetchzip {
-    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/6876d1926ae82b2c7d1e92d934dce5e616f5e395";
+    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/0e3478f67e9f9b63f3269b98fe6543d4e962dc47";
     extension = "tar.gz";
-    hash = "sha256-+UiWPVw9hSdIxyRkAe2arNxbXd99sC6C6FusyGA803Y=";
+    hash = "sha256-NCgSEof2fQ0X3LzoripsIQaDqLk6MlbWo4O45XRCz9w=";
   };
   nodeModules = prev.stdenvNoCC.mkDerivation {
     pname = "oh-my-opencode-slim-deps";
@@ -138,7 +138,7 @@ let
       mkdir -p "$out/src"
       cp -r dist src/skills "$out/"
       mv "$out/skills" "$out/src/skills"
-      cp package.json oh-my-opencode-slim.schema.json LICENSE README*.md "$out/"
+      cp package.json oh-my-opencode-slim.schema.json LICENSE THIRD_PARTY_NOTICES.md README*.md "$out/"
       # 注：@opentui/* 必须声明为普通 dependencies 而非 optionalDependencies。
       # opencode v2 插件安装器用 npm 安装本包；npm 对 engines 不满足的 optional
       # 依赖会静默跳过——@opentui/core@0.5.14 声明 "node": ">=26.4.0"（安装侧 node

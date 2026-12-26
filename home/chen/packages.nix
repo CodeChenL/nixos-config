@@ -562,7 +562,7 @@ in
     # 桌面 GUI 客户端（bin/opencode-desktop）：只给有桌面的主机 —— 本文件被
     # ChenIdeaCentre 与 ChenXiaomiElish（平板）import，共享的 packages-cli.nix
     # 还被无头构建机（Asahi / Radxa / WSL）import，GUI 运行时不该拖进去。
-    unstable.opencode-desktop
+    opencode-desktop-v2
     # reclaude 在 packages-cli.nix（AI CLI 区）声明 —— 本文件 import 了它，
     # 不要重复列。
   ] ++ lib.optionals (supportedOnCurrentSystem syslinux) [

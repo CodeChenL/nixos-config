@@ -1,12 +1,17 @@
 # OpenCode Slim
 
-OpenCode 使用 `oh-my-opencode-slim` 替代 OMO；宿主为 **opencode-v2 2.6.6**（overlay
+OpenCode 使用 `oh-my-opencode-slim` 替代 OMO；宿主为 **opencode-v2 2.6.7**（overlay
 `overlays/pkgs/opencode-v2` 在 nixpkgs 官方 bun 构建配方上跟踪上游；内嵌模型目录由仓库
 锁定的 `models-dev` 输入构建，避免快照落后于新增模型）。上游 issue #51541（toggle 类模型无推理变体，含全部 MiMo）
 未修，mimo 字节补丁已**放弃**（无需 variant）；MiMo 模型（含 `mimo-v2.6-pro-ultraspeed`）及 MiniMax DeepSeek-Flash 使用该目录条目，不再在 `opencode.nix` 手工补 provider 模型。
-插件固定为 3.0.9（commit 6876d19，上游 HEAD）源码构建；3.0.9 的 task_report/内部唤醒已改为走 `session.synthetic` admission，但上游没有等价的批量合并逻辑，原先的 `internal-initiator-coalescing.patch`（并发内部唤醒合并为一次 turn 的优化）暂未重基、当前未启用。系统已升级到 OpenCode v2；
-V1 桌面客户端（opencode-desktop）仍保留，但它与 V2 共用全局配置且兼容层会拒绝
-`permissions` 段（详见文末"已知问题"）。
+插件固定为 3.0.10 + PR #2074（commit 0e3478f）源码构建；3.0.10 的
+task_report/内部唤醒继续走 `session.synthetic` admission，原先的
+`internal-initiator-coalescing.patch`（并发内部唤醒合并为一次 turn 的优化）仍未重基、
+当前未启用。PR #2074 增加了 `provider.content-filter`（含 OpenAI `cyber_policy`
+HTTP 400 或流中断）的同模型 native continuation 重试：同一 provider/model/variant
+最多追加两次 `CONTINUE` 后才走正常 fallback；预算按 session 持久化（子会话独立）。
+`ChenIdeaCentre` 和 `ChenXiaomiElish` 使用同版原生 Rune 桌面（`opencode-desktop-v2`，
+命令仍为 `opencode-desktop`）。桌面打包本仓库的 CLI，沿用 `service.json` 发现共享服务。
 
 ## Web 访问
 
@@ -30,7 +35,7 @@ V1 桌面客户端（opencode-desktop）仍保留，但它与 V2 共用全局配
 能力时请用 HTTPS 或本机回环入口。
 
 OpenCode Web/Desktop 没有插件侧栏接口，额度通过 `@slkiser/opencode-quota`
-（overlay `overlays/pkgs/opencode-quota`，6.6.0）的 `/quota`、`/quota_usage`、
+（overlay `overlays/pkgs/opencode-quota`，6.7.0）的 `/quota`、`/quota_usage`、
 `/quota_status` 斜杠命令在聊天中输出报告，不触发模型回复；TUI 另有侧栏/状态栏。
 AGY ACP 额度走 `OPENCODE_QUOTA_AGY_CLI=1` + `OPENCODE_AGY_PATH` 调用
 `agy usage --json`（未使用 google-agy-auth companion）。`~/.config/opencode/opencode-quota/settings.jsonc`
@@ -40,8 +45,14 @@ AGY ACP 额度走 `OPENCODE_QUOTA_AGY_CLI=1` + `OPENCODE_AGY_PATH` 调用
 ## 配置
 
 - `home/chen/opencode.nix`：服务端与 TUI 插件注册、provider、MCP、记忆插件和后台任务环境变量。
+- `home/chen/shell.nix`：`opencode-caps on|off|toggle|500k|status` 只切换限额插件，
+  不改各模型手工设置。`500k` 在运行时把 OpenAI GPT 的默认**输入**上限下调至 500000，
+  保留回复空间和更小的窗口；显式 `limit` 配置优先。切换不需要后台服务在线。
+  旧版写入的 `context=input=500000` 与手工值无法区分，先用 `opencode-caps status`
+  核对清单。仅当清单全是旧版生成值时才执行 `opencode-caps migrate-500k`：
+  它删除这些配对字段并启用新策略，保留 `output` 等其他设置。旧版曾覆盖的原值无法推断。
 - `home/chen/opencode-slim.nix`：Slim 角色、模型链、fallback 和并行设置。
-- `overlays/pkgs/oh-my-opencode-slim/default.nix`：固定源码、依赖、构建和回归测试（上游 3.0.9 无补丁）。
+- `overlays/pkgs/oh-my-opencode-slim/default.nix`：固定源码、依赖、构建和回归测试（3.0.10 + PR #2074 补丁源码）。
 
 主代理为 `orchestrator`，不固定主会话模型，保留用户通过模型选择器选择的模型。
 仅使用 slim 内置 5 角色（**不自定义 agent**）：角色提示词由 slim 自动注入，配置只负责模型。
@@ -64,12 +75,11 @@ AGY ACP 额度走 `OPENCODE_QUOTA_AGY_CLI=1` + `OPENCODE_AGY_PATH` 调用
 | `sol-fast` | GPT-6.3 Astra Fast xhigh → K31 | K31 → GPT-6.3 Astra Fast xhigh | K31 → GPT-6.3 Astra Fast xhigh | `sol` 的 -fast 通道变种 |
 
 普通套在表列模型之后统一接 `mimo-v2.6-pro` →
-`minimax-cn-coding-plan/DeepSeek-Flash` max → `deepseek/deepseek-flash` max →
-`minimax-cn-coding-plan/MiniMax-M4` max；`-fast` 套把 DeepSeek 两槽反序
-（`deepseek/deepseek-flash` 先于 MiniMax `DeepSeek-Flash`），并把 MiMo 槽换成
-`mimo-v2.6-pro-ultraspeed`。普通 `explorer` 检索链为
-`minimax-cn-coding-plan/DeepSeek-Flash` → `deepseek/deepseek-flash` →
-`gpt-6-luna-fast` → MiMo 槽 → `MiniMax-M4`（fast 套同样把前两槽反序）；
+`deepseek/deepseek-flash` max → `minimax-cn-coding-plan/DeepSeek-Flash` max →
+`minimax-cn-coding-plan/MiniMax-M4` max；`-fast` 套模型顺序相同，只把 MiMo 槽
+换成 `mimo-v2.6-pro-ultraspeed`。普通 `explorer` 检索链为
+`deepseek/deepseek-flash` → `minimax-cn-coding-plan/DeepSeek-Flash` →
+`gpt-6-luna-fast` → MiMo 槽 → `MiniMax-M4`；
 `opus55` 的 `explorer` 在最前增加 Claude Opus 5.5。
 `orchestrator` 主模型始终由 `/model` 手选，其 fallback 链为
 `claude → gpt-6.3-astra → k31` 后接上述统一尾巴（`astraHead` 与 `solHead`
@@ -96,8 +106,15 @@ AGY ACP 额度走 `OPENCODE_QUOTA_AGY_CLI=1` + `OPENCODE_AGY_PATH` 调用
 子任务走 children 唤醒 + `task_revive`。
 
 fallback 配置为 `maxRetries = 5`、`retryDelayMs = 10000`（10s）。
+内容/安全过滤拒绝（`provider.content-filter`，含 OpenAI `cyber_policy` HTTP 400 或
+流中断）不再立即切换模型：PR #2074 在 OpenCode 2.6 的 native continuation 路径下，
+先在同一 provider/model/variant 上追加至多两次 `CONTINUE` 重试；预算按 `sessionID`
+持久化（子会话独立，删除会话清理，用户 Stop 丢弃挂起 continuation），两次耗尽后才
+进入正常 fallback 链并沿用 `maxRetries`/`retryDelayMs`。3.0.10 起 per-agent
+`skills`/`mcps` 字段已移除，统一由 OpenCode `permissions` 管理。
 V1 内部完成通知和自动继续优先沿用已切换的模型；新的用户轮次可重新选择。
-PR #1415 为 v2 启用宿主 retry hook 切档，v2 的 abort 加 prompt 重放路径仍关闭。
+PR #2074 继续使用宿主 retry hook 切换模型；旧的 abort 加 prompt 重放 fallback 路径
+仍关闭。
 Slim 的错误分类和重试策略与旧 OMO 不完全相同，旧配置中的 HTTP 状态列表和冷却参数没有同名直译。
 
 配置由 Home Manager 生成，为只读文件。`/preset` 只做会话级切换；其"写入/保存
@@ -113,10 +130,11 @@ opencode-mem、Ghidra、Konnect 保留。Council 未配置，自动终端分屏�
 
 ```sh
 sudo nixos-rebuild switch --flake .#ChenIdeaCentre
-systemctl --user restart opencode-web
 ```
 
-独立 OpenCode TUI 也需要退出重开。终端环境没有重新登录时，使用：
+只改 `~/nixos-config/secrets/` 时也使用同一条命令。Home Manager 同步成功后按需刷新
+运行中的 `opencode-web` 和 `dsh-web`，不自动启动已停用服务。独立启动、未由 systemd
+管理的进程不被强制终止。终端环境没有重新登录时，使用：
 
 ```sh
 OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true OPENCODE_ENABLE_EXA=1 opencode
@@ -130,21 +148,23 @@ auth.json 入库）。Home Manager 现在通过 `home/chen/opencode-sync-credent
 （anthropic 与 openai 共用 Sub2API 网关的 `and.key`）；
 不再重写 auth.json，也不要求未使用的 vamrs 两个 key 文件存在。
 
-## 已知问题（review 发现，待处理）
+## 升级与验证
 
-1. **V1 桌面客户端与 V2 配置共用**：`opencode-desktop` 1.18.34 读取同一份全局配置，其兼容层
-   拒绝 `permissions` 段并退回空配置（插件、代理端点等丢失）。需隔离 V1 配置，或停用/迁移桌面端。
-2. **V2 凭据同步已修复，仍需刷新运行中服务**：每次 activation 在本机随机端口启动密码保护的
+1. **桌面与 Web 插件**：ACP 和 Quota 的 GUI 入口采用 Psychoscript `gui/plugin.toml`。
+   升级后退出旧桌面再启动，检查 GUI 加载、授权提示、切换模式和刷新模型。桌面源码与
+   CLI 必须配套升级；锁定的 master 尚未包含 [nixpkgs #606322](https://github.com/NixOS/nixpkgs/pull/606322)，
+   `overlays/default.nix` 暂时回合了该 PR 的 Cargo 哈希与服务文件名修正。
+2. **V2 凭据同步与按需刷新**：每次 activation 在本机随机端口启动密码保护的
    临时 V2 服务，通过 `/api/credential` 创建并原子激活新密钥，回读校验后只清理旧的
    `Home Manager: …` 托管账户；重复执行不增殖账户。迁移后的轮换、首启后补 secrets 均支持。
    `auth import` 虽支持 stdin，但跳过已有 ID、保留原活动账户，不能单独用于轮换。
    密钥不进入 argv、日志或 Nix store；数据库/sidecar 为 0600，数据目录为 0700。
    缺失文件逐项告警并保留原账户（删除 secrets **不等于撤销授权**）；空/不可读文件或 API
    故障使 activation 失败，禁止静默宣称成功。各供应商单独切换，并非跨供应商事务，失败可重试。
-   同步不重启已有服务、不加载项目插件；完成后应按上文重启服务及独立 TUI，避免其他进程的
-   模型缓存仍使用旧连接。只管理默认本地数据库（尊重 `XDG_DATA_HOME`，拒绝 `OPENCODE_DB`
+   同步脚本不加载项目插件。`hosts/home-secrets.nix` 在激活成功后对比运行时输入指纹，
+   只刷新受影响的用户服务。只管理默认本地数据库（尊重 `XDG_DATA_HOME`，拒绝 `OPENCODE_DB`
    覆盖）；不更新远端服务、V1 auth.json，也不删除迁移/手工/OAuth 账户，旧非托管密钥需自行清理。
-   该 API 契约已在 2.6.6 上重跑（2026-12-22），升级宿主时须重跑隔离回归：
+   该 API 契约已在 2.6.7 上重跑（2026-12-25），升级宿主时须重跑隔离回归：
 
    ```sh
    OPENCODE_TEST_BINARY="$(nix build .#nixosConfigurations.ChenIdeaCentre.pkgs.opencode-v2 --no-link --print-out-paths)/bin/opencode" \

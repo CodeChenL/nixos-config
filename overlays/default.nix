@@ -93,6 +93,7 @@ let
     mesa
     vulkan-loader
     wayland
+    fontconfig # Rune 桌面的浏览器和 Office 预览引擎
     glib
     nss
     nspr
@@ -317,6 +318,14 @@ in
     then import ./pkgs/opencode-browse { inherit final prev; }
     else null;
   opencode-v2 = import ./pkgs/opencode-v2 { inherit inputs prev final; };
+  # 回合 nixpkgs PR #606322 的桌面端部分。与本地 CLI 一起使用 service.json，
+  # 不让桌面另开一个 service-prod.json 服务；master 更新后可移除 overrideAttrs。
+  opencode-desktop-v2 = (final.master.opencode-desktop.override {
+    opencode = final.opencode-v2;
+  }).overrideAttrs (old: {
+    cargoHash = "sha256-0JNXE0KtXzThEn54+XV6t/MLteNsAQ+VUGAnyRqMnko=";
+    env = builtins.removeAttrs old.env [ "OPENCODE_RUNE_SERVICE_FILE" ];
+  });
   oh-my-opencode-slim = import ./pkgs/oh-my-opencode-slim { inherit inputs final prev; };
   zeron = import ./pkgs/zeron { inherit inputs final prev; };
 }

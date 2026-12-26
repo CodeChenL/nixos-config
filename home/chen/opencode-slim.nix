@@ -24,19 +24,16 @@ let
   mimo = "xiaomi-token-plan-cn/mimo-v2.6-pro";
   mimoFast = "xiaomi-token-plan-cn/mimo-v2.6-pro-ultraspeed";
   # 家族无关兜底（各链尾部统一，换首发不产生重复项）。普通与 fast 套在
-  # MiMo 槽位分档（普通 v2.6-pro / 快通道 ultraspeed），DeepSeek 槽顺序相反：
-  # 普通套 MiniMax DeepSeek-Flash 优先，fast 套官方 deepseek-flash 优先。
+  # MiMo 槽位分档（普通 v2.6-pro / 快通道 ultraspeed）；DeepSeek 槽统一
+  # 官方 deepseek/deepseek-flash 优先于 MiniMax 的 DeepSeek-Flash。
   deepseekDirect = model "deepseek/deepseek-flash" "max";
   deepseekMinimax = model "minimax-cn-coding-plan/DeepSeek-Flash" "max";
   minimaxM4 = model "minimax-cn-coding-plan/MiniMax-M4" "max";
   deepseekOrder = [
-    deepseekMinimax
-    deepseekDirect
-  ];
-  deepseekOrderFast = [
     deepseekDirect
     deepseekMinimax
   ];
+  deepseekOrderFast = deepseekOrder;
   mkRest = mimoSlot: deepseekModels: [ mimoSlot ] ++ deepseekModels ++ [ minimaxM4 ];
   mkRestSearch = mimoSlot: deepseekModels: deepseekModels ++ [ lunaFast mimoSlot minimaxM4 ];
   rest = mkRest mimo deepseekOrder;
@@ -57,7 +54,8 @@ let
   # 兜底尾巴中的 MiMo 槽同时切成 ultraspeed 快通道。
   # opus55：fixer/observer 跟随家族套的 k31→gpt 次序（Opus 首发、GPT 槽第 3 位），
   # designer 的 Opus 占家族套的第 2 首发位（k31 首发、GPT 槽第 3 位）。
-  # preset 与顶层 agents（skills/mcps）按字段合并，顶层不写 model 即不覆盖。
+  # preset 与顶层 agents 按字段合并，顶层不写 model 即不覆盖。3.0.10 起
+  # per-agent skills/mcps 由 OpenCode permissions 统一管理，不再在此声明。
   # orchestrator 不进 preset：preset 一旦设置 orchestrator.model 就会固定
   # 主会话模型（stripOrchestratorModel 失效），其 fallback 链留在顶层 agents。
   mkFamily = head: gpt2: restTail: searchTail: {
@@ -88,14 +86,11 @@ let
   # /model 手选，数组只是失败切换链）：三家族 + 快速档依次兜底。
   # astraHead 与 solHead 目前同为 GPT-6.3 Astra，链里只放一次；以后分档时把 solHead 补回。
   orchestratorFallback = [ claude astraHead k31 ] ++ rest;
-  agentBody = {
-    skills = [ "*" ];
-    mcps = [ "*" ];
-  };
+  agentBody = { };
 in
 {
-  # $schema URL 钉 npm 最新发布版 3.0.9，仅作编辑器校验提示，不影响加载。
-  "$schema" = "https://unpkg.com/oh-my-opencode-slim@3.0.9/oh-my-opencode-slim.schema.json";
+  # $schema URL 钉 npm 最新发布版 3.0.10，仅作编辑器校验提示，不影响加载。
+  "$schema" = "https://unpkg.com/oh-my-opencode-slim@3.0.10/oh-my-opencode-slim.schema.json";
   autoUpdate = false;
   setDefaultAgent = true;
   # Preserve the main session's selected model; keep the array as its fallback chain.
