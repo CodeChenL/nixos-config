@@ -123,3 +123,17 @@ def test_same_uid_opaque_process_makes_before_snapshot_incomplete(tmp_path: Path
 
     # Then
     assert any(record.get("complete") is False for record in records)
+
+
+def test_same_uid_unreadable_descriptors_block_preflight(tmp_path: Path) -> None:
+    entry = tmp_path / "123"
+    entry.mkdir()
+    _ = (entry / "stat").write_text("123 (visible) S 1 123 123 " + "0 " * 15 + "500")
+    _ = (entry / "cmdline").write_bytes(b"visible\0")
+    _ = (entry / "status").write_text(f"Uid:\t{os.getuid()}\t0\t0\t0\n")
+    with patch.object(Path, "iterdir", side_effect=[iter([entry]), PermissionError()]):
+        records = snapshot("before", None, tmp_path)
+    assert any(record.get("complete") is False for record in records)
+    outcome = evaluate_preflight(records)
+    assert outcome is not None
+    assert outcome["status"] == "BLOCKED"

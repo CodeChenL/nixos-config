@@ -78,8 +78,8 @@ def _process(entry: Path, session: int | None) -> ProcessObservation | None:
     except (FileNotFoundError, PermissionError):
         if _vanished(entry):
             return None
-        if session is not None and process_session == session:
-            raise IdentityError(f"owned process {entry.name} descriptors are opaque") from None
+        if (session is None and _same_uid(entry)) or process_session == session:
+            raise IdentityError(f"process {entry.name} descriptors are opaque") from None
     if session is None:
         if not devices:
             return None
