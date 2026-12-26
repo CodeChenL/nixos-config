@@ -28,6 +28,7 @@ let
       // Aliyun / Sub2API 直连，避免 Clash 海外代理返回 403/timeout（2026-11-26 确认直连）
       "DOMAIN,nenorei.cn,DIRECT",
       "DOMAIN-SUFFIX,nenorei.cn,DIRECT",
+      "DOMAIN,filecdn.minimax.chat,DIRECT",
       "IP-CIDR,47.254.93.245/32,DIRECT,no-resolve",
       // 韩国长上下文网关：本机直连仅 52ms/零丢包，绕代理链反而劣化
       "IP-CIDR,43.133.254.201/32,DIRECT,no-resolve",
@@ -260,6 +261,7 @@ in
     const prependRules = [
       "DOMAIN,nenorei.cn,DIRECT",
       "DOMAIN-SUFFIX,nenorei.cn,DIRECT",
+      "DOMAIN,filecdn.minimax.chat,DIRECT",
       "IP-CIDR,47.254.93.245/32,DIRECT,no-resolve",
       // 韩国长上下文网关：本机直连仅 52ms/零丢包，绕代理链反而劣化
       "IP-CIDR,43.133.254.201/32,DIRECT,no-resolve",

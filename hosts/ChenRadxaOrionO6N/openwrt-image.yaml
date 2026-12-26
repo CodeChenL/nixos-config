@@ -125,10 +125,10 @@ actions:
   - trigger: post-packages
     action: |
       #!/bin/sh
-      opkg update || true
-      opkg remove --force-depends dnsmasq 2>/dev/null || true
-      opkg install dnsmasq-full 2>/dev/null || true
-      wget -O /tmp/openclash.ipk "https://gh.ddlc.top/https://github.com/vernesong/OpenClash/releases/download/v0.47.096/luci-app-openclash_0.47.096_all.ipk" 2>/dev/null || true
-      [ -f /tmp/openclash.ipk ] && opkg install /tmp/openclash.ipk 2>/dev/null || true
+      set -eu
+      opkg update
+      opkg remove --force-depends dnsmasq
+      opkg install dnsmasq-full
+      wget -O /tmp/openclash.ipk "https://gh.ddlc.top/https://github.com/vernesong/OpenClash/releases/download/v0.47.096/luci-app-openclash_0.47.096_all.ipk"
+      opkg install /tmp/openclash.ipk
       rm -f /tmp/openclash.ipk
-      exit 0
