@@ -22,8 +22,6 @@ const credentialSources = Object.freeze([
   ["context7.key", "CONTEXT7_API_KEY"],
 ]);
 
-const managedCredentialNames = Object.freeze(credentialSources.map(([, name]) => name));
-
 class ReconcileError extends Error {
   constructor(message) {
     super(message);
@@ -395,20 +393,18 @@ async function readConfigSource(filename) {
   return { sections: source.sections, inserts: source.inserts, packages, builtinBundles };
 }
 
-async function reconcileProfile(options) {
+// Called with the profile package.json lock held. DSH's config editor uses
+// that lock for profile UI writes; cordis.patch.yml has no separate UI lock.
+async function reconcileProfilePatch(options) {
   const profileDir = join(options.dshHome, "profiles", options.profile);
-  await mkdir(profileDir, { recursive: true, mode: 0o700 });
-  await chmod(profileDir, 0o700);
   const target = join(profileDir, "cordis.patch.yml");
   const stateTarget = join(profileDir, managedProfileFile);
-  await options.withFileLock(target, async () => {
-    const previous = await readManagedProfile(stateTarget);
-    const existing = (await readTextIfPresent(target)) ?? profilePatchTemplate;
-    const next = renderProfilePatch(options.yaml, existing, options.sections, options.inserts, previous, target);
-    await writeIfChanged(target, next, options.writeFileAtomic);
-    const state = buildManagedProfileState(options.sections, options.inserts);
-    await writeIfChanged(stateTarget, JSON.stringify(state, undefined, 2) + "\n", options.writeFileAtomic);
-  });
+  const previous = await readManagedProfile(stateTarget);
+  const existing = (await readTextIfPresent(target)) ?? profilePatchTemplate;
+  const next = renderProfilePatch(options.yaml, existing, options.sections, options.inserts, previous, target);
+  await writeIfChanged(target, next, options.writeFileAtomic);
+  const state = buildManagedProfileState(options.sections, options.inserts);
+  await writeIfChanged(stateTarget, JSON.stringify(state, undefined, 2) + "\n", options.writeFileAtomic);
 }
 
 function isNameList(value) {
@@ -436,13 +432,18 @@ async function reconcileProfileManifest(options) {
   const profileDir = join(options.dshHome, "profiles", options.profile);
   const target = join(profileDir, "package.json");
   const stateTarget = join(profileDir, managedPackagesFile);
+  await mkdir(profileDir, { recursive: true, mode: 0o700 });
+  await chmod(profileDir, 0o700);
   await options.withFileLock(target, async () => {
     let current = await readTextIfPresent(target);
+    // initProfile does not lock internally. Keep its first writes in the same
+    // critical section as the subsequent patch, manifest and state updates.
     if (current === undefined && options.profile === "web" && options.appBootModulePath) {
       const { initProfile } = await import(pathToFileURL(options.appBootModulePath).href);
       initProfile(profileDir, ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]);
       current = await readFile(target, "utf8");
     }
+    await reconcileProfilePatch(options);
     if (current === undefined) return;
     let manifest;
     try {
@@ -537,13 +538,13 @@ function applyCredentialRefs(yaml, document, credentials) {
   } else if (!yaml.isMap(refs)) {
     throw new ReconcileError("DSH credentials refs must be a YAML map");
   }
-  for (const name of managedCredentialNames) {
-    if (Object.hasOwn(credentials, name)) refs.set(name, credentials[name]);
-    else refs.delete(name);
-  }
+  // Missing local sources can simply mean this host has not synced them.
+  // Revocation requires removing the source and the corresponding DSH ref.
+  for (const [name, value] of Object.entries(credentials)) refs.set(name, value);
 }
 
 async function reconcileCredentials(options) {
+  if (Object.keys(options.credentials).length === 0) return;
   const target = join(options.dshHome, ".credentials.yaml");
   await options.withFileLock(target, async () => {
     const existing = await readTextIfPresent(target);
@@ -570,7 +571,6 @@ export async function reconcile(options) {
   ]);
   await mkdir(options.dshHome, { recursive: true, mode: 0o700 });
   await chmod(options.dshHome, 0o700);
-  await reconcileProfile({ ...modules, ...options, ...config });
   await reconcileProfileManifest({ ...modules, ...options, ...config });
   await reconcileCredentials({ ...modules, ...options, credentials });
 }
@@ -606,7 +606,7 @@ function commandOptions(argumentsList) {
 }
 
 export async function main(argumentsList = process.argv.slice(2), environment = process.env) {
-  if (environment.DRY_RUN) {
+  if (Object.hasOwn(environment, "DRY_RUN")) {
     process.stdout.write("Would reconcile the DSH profile patch and credentials.\n");
     return;
   }

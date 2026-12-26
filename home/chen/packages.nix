@@ -35,20 +35,6 @@ let
   # profiles/<profile>/cordis.patch.yml 才是用户配置层。reconciler 会按 id
   # 合并显式管理的 override section，并按 id 插入/更新 MCP 行，保留 Web UI
   # 写入的其它条目。
-  dshGptContextWindow = 500000;
-  dshPiAiOpenAiModels =
-    (builtins.fromJSON (builtins.readFile
-      "${dshPackage}/lib/node_modules/@deepseek-ai/dsh/node_modules/@earendil-works/pi-ai/dist/providers/data/openai.json"))."openai-responses";
-  dshGptModelOverrides = lib.listToAttrs (
-    map
-      (id: lib.nameValuePair id { contextWindow = dshGptContextWindow; })
-      (lib.unique (
-        map (model: model.id)
-          (lib.filter (model: lib.hasPrefix "gpt-" model.id)
-            (builtins.attrValues dshPiAiOpenAiModels))
-      ))
-  );
-
   # DSH 的 MCP 条目，对齐 Codex/OpenCode 当前主机的可用服务：konnect、rea、
   # deepwiki、cgc、ghidra，以及 OpenCode slim 内置的 context7/gh_grep。Codex
   # 的 node_repl 绑定 ChatGPT 桌面内置资源，不迁移。
@@ -154,7 +140,7 @@ let
     };
   };
 
-  dshProfileConfigJson = pkgs.writeText "dsh-profile-config.json" (builtins.toJSON {
+  dshProfileBase = pkgs.writeText "dsh-profile-base.json" (builtins.toJSON {
     sections = {
       "agent-default-model" = {
         name = "@deepseek-ai/dsh-agent-default-model";
@@ -219,10 +205,7 @@ let
             baseURL = "https://api.nenorei.cn/v1";
             apiKeyEnv = "OPENAI_API_KEY";
             retryPolicy = dshTransientRetryPolicy;
-            # 所有 GPT 模型统一按 500k 上下文处理（DSH 内置目录多为 272k/400k，
-            # 少数为 1.05M；对齐 codex 目录的口径）。modelOverrides 由当前
-            # pi-ai 目录动态生成，目录更新时自动跟随，不手写模型列表。
-            modelOverrides = dshGptModelOverrides;
+            # modelOverrides 在下面构建 profile 时从 pi-ai 目录生成。
           };
 
           # Kimi For Coding（pi-ai 内置 catalog 路由，端点/模型随 catalog）
@@ -294,33 +277,19 @@ let
     };
   });
 
-  # Keep only packages that can actually be instantiated on the current
-  # system.  `meta.platforms`（正规途径）先剔除一批；但它**不代表传递依赖的
-  # 平台支持**，例如 wimlib 自称 platforms.unix，依赖的 ntfs-3g 却只有
-  # x86_64 → aarch64 上求值期就抛 "Unsupported system"。所以还需要
-  # tryEval 兜底（symlinkJoin 类 overlay 会丢掉 platforms meta，更必须靠它）。
-  #
-  # tryEval 的代价：失败时 Nix 只给出 false、**不带错误详情**，所以无法区分
-  # "平台不支持" 与"真实错误"（overlay 写坏 / assert 失败 / insecure 包未许可）。
-  # 这里不再静默吞掉：按 meta 是否支持分两类 trace 记录，被跳过的包名会出现在
-  # 求值日志里。真实错误里最常见的一类（insecure 包未许可）已改成显式的
-  # 主机条件（见 ventoyEnabled），不必再靠 tryEval 掩盖。
-  supportedOnCurrentSystem = p:
-    let
-      metaOk = lib.meta.availableOn pkgs.stdenv.hostPlatform p;
-      r = builtins.tryEval p.drvPath;
-      # 用 toString 而不是字符串插值：个别 overlay 产物的 pname 是布尔值
-      # （插值会直接抛 "cannot coerce a Boolean to a string"）。
-      label =
-        if (p ? pname) && (p.pname or null) != null then builtins.toString p.pname
-        else if (p ? name) && (p.name or null) != null then builtins.toString p.name
-        else "<unknown>";
-    in
-      if r.success then true
-      else if metaOk then
-        builtins.trace "packages.nix: 求值失败被跳过（meta 说支持当前平台，多为依赖的平台限制）：${label}" false
-      else
-        builtins.trace "packages.nix: 跳过当前平台不支持的包：${label}" false;
+  # 保留 DSH 代理的统一 500k 策略，但只在构建时读取目标架构的 pi-ai 目录。
+  dshProfileConfigJson = pkgs.runCommand "dsh-profile-config.json" { } ''
+    ${pkgs.jq}/bin/jq -e --slurpfile catalog \
+      ${dshModules}/@earendil-works/pi-ai/dist/providers/data/openai.json '
+      .sections."llm-pi-ai".config.providers.openai.modelOverrides = (
+        $catalog[0]."openai-responses"
+        | map(select(.id | startswith("gpt-")) | {key: .id, value: {contextWindow: 500000}})
+        | from_entries
+      )' ${dshProfileBase} > "$out"
+  '';
+
+  # 不用 tryEval 吞掉其它求值错误；传递依赖的已知例外在包列表中单独处理。
+  supportedOnCurrentSystem = lib.meta.availableOn pkgs.stdenv.hostPlatform;
 
   # ventoy 在 nixpkgs 里被标记为 insecure（已知漏洞），要用必须由系统配置
   # 显式许可 permittedInsecurePackages。许可它的只有部分主机（ChenIdeaCentre /
@@ -417,7 +386,7 @@ in
   };
 
   home.activation.dshConfig = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
-    ${pkgs.nodejs}/bin/node ${lib.escapeShellArgs [
+    run ${pkgs.nodejs}/bin/node ${lib.escapeShellArgs [
       "${dshReconciler}"
       "--dsh-home" dshHome
       "--profile" dshProfile
@@ -564,7 +533,6 @@ in
     testdisk
     foremost
     cdrtools
-    wimlib
     mtools
     multipath-tools
     read-edid
@@ -597,6 +565,9 @@ in
     unstable.opencode-desktop
     # reclaude 在 packages-cli.nix（AI CLI 区）声明 —— 本文件 import 了它，
     # 不要重复列。
+  ] ++ lib.optionals (supportedOnCurrentSystem syslinux) [
+    # wimlib 的 mkwinpeimg 使用 syslinux，后者仅支持 x86 Linux。
+    wimlib
   ] ++ lib.optionals ventoyEnabled [
     # ventoy 是 insecure 包（见上面 ventoyEnabled）：没许可的主机不能装。
     ventoy

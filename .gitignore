@@ -9,3 +9,5 @@ result
 __pycache__/
 *.pyc
 .venv/
+# CodeGraphContext 对 DSH 子目录建图时生成
+/home/chen/dsh/.cgcignore

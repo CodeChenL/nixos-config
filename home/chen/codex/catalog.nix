@@ -233,32 +233,11 @@ let
   # 本仓库不再手写维护 GPT 列表。唯一例外是所有 GPT 模型的 context_window：对齐
   # gpt-6.1-sol 的 500k；官方 max_context_window 高于 500k 时保持原值，低于 500k
   # 时同步抬到 500k，避免默认窗口大于上限。
-  codexBundledModels =
-    let
-      officialModels =
-        (builtins.fromJSON (builtins.readFile "${pkgs.master.codex.src}/codex-rs/models-manager/models.json")).models;
-      gptContextWindow = 500000;
-    in
-    map
-      (model:
-        if lib.hasPrefix "gpt-" model.slug
-        then model // {
-          context_window = gptContextWindow;
-          max_context_window = lib.max (model.max_context_window or 0) gptContextWindow;
-        }
-        else model)
-      officialModels;
-  # Sub2API 侧仍暴露 `gpt-5.6` 这个别名（官方目录只有 gpt-5.6-sol）：从官方条目派生
-  # 一条，参数随之更新，无需单独维护。
-  sub2apiGptAlias =
-    let
-      sol = lib.findFirst (m: m.slug == "gpt-5.6-sol") null codexBundledModels;
-    in
-    if sol == null then [ ] else [ (sol // { slug = "gpt-5.6"; display_name = "GPT-5.6"; }) ];
-  # 同一个供应商（ChenIdeaCentre 代理）下 GPT 与非 GPT 共用一个目录：官方 GPT 条目 +
-  # Models.dev 投影出的非 OpenAI 条目，因此不需要切 profile / 切供应商。
+  # codex.src 是推导的输出，只在构建阶段读取。保留 GPT、Sub2API 别名、非 GPT
+  # 及 DeepSeek 官方目录的原有顺序。
+  codexBundledModels = "${pkgs.master.codex.src}/codex-rs/models-manager/models.json";
   proxyCatalogBase = pkgs.writeText "codex-model-catalog-proxy-base.json"
-    (builtins.toJSON { models = codexBundledModels ++ sub2apiGptAlias ++ models.proxy; });
+    (builtins.toJSON models.proxy);
   # DeepSeek's official Codex catalog carries request-shape metadata that
   # a generic models.dev projection cannot infer, including freeform
   # apply_patch, v2 multi-agent mode, and the exact reasoning levels.
@@ -286,12 +265,17 @@ let
       models = map (model: model // { supports_search_tool = true; }) m.models;
     });
   proxyCatalog = pkgs.runCommand "codex-model-catalog-proxy.json" {
-    # 官方目录必须仍是两个模型（形状变了要在同步时一并更新断言）
     nativeBuildInputs = [ pkgs.jq ];
   } ''
-    ${pkgs.jq}/bin/jq --slurpfile official ${deepseekOfficialCatalog} \
-      '.models = ([.models[] | select((.slug | ascii_downcase | startswith("deepseek-")) | not)] + $official[0].models)' \
-      ${proxyCatalogBase} > "$out"
+    jq -e --slurpfile proxy ${proxyCatalogBase} --slurpfile official ${deepseekOfficialCatalog} '
+      (.models | map(if .slug | startswith("gpt-") then
+        .context_window = 500000 | .max_context_window = ([.max_context_window // 0, 500000] | max)
+      else . end)) as $bundled
+      | ($bundled | map(select(.slug == "gpt-5.6-sol"))[:1]
+          | map(. + {slug: "gpt-5.6", display_name: "GPT-5.6"})) as $alias
+      | {models: (($bundled + $alias + $proxy[0])
+          | map(select(.slug | ascii_downcase | startswith("deepseek-") | not))) + $official[0].models}
+    ' ${codexBundledModels} > "$out"
   '';
   catalogs = {
     proxy = proxyCatalog;
