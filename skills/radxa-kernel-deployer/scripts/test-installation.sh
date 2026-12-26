@@ -5,6 +5,8 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/test-dkms.sh"
 BEFORE=$OLD AFTER=$TARGET FINAL=$TARGET
 
+# 路径里的命令替换必须保持字面量，测试两端都不会执行它。
+# shellcheck disable=SC2016
 for suffix in 'space dir' 'percent%s%n' "single'quote" 'meta;touch SENTINEL' \
   '$(touch SENTINEL)' 'double"quote`touch SENTINEL`'; do
   TEST_REMOTE_DIR="$TEST_ROOT/$suffix"
@@ -16,6 +18,7 @@ for suffix in 'space dir' 'percent%s%n' "single'quote" 'meta;touch SENTINEL' \
   [[ "${#installed_paths[@]}" == 2 && ! -e "$TEST_ROOT/source/SENTINEL" ]]
 done
 unset TEST_REMOTE_DIR
+# shellcheck disable=SC2016
 image_name='linux-image quote%"'"'"';touch SENTINEL;$(touch SENTINEL)_1.2-3_arm64.deb'
 mv "$TEST_ROOT/linux-image-board_1.2-3_arm64.deb" "$TEST_ROOT/$image_name"
 run_case quoted-package-filename 0 0

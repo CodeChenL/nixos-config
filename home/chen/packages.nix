@@ -427,23 +427,42 @@ in
     # rsync 增量同步当前源码树 + 远端执行构建命令 + 产物回传。
     (writeShellScriptBin "armb" ''
       set -euo pipefail
-      REMOTE=chen@192.168.2.35
+      ip=192.168.2.35
+      REMOTE=chen@$ip
       DEST="armbuilds/$(basename "$PWD")"
+      printf -v quoted_dest '%q' "$DEST"
       SSH="ssh -o ControlMaster=auto -o ControlPath=/tmp/ssh-%r@%h:%p -o ControlPersist=300 -o BatchMode=yes"
 
-      sync() { $SSH "$REMOTE" "mkdir -p $DEST"; rsync -az --exclude='.git/' -e "$SSH" "$PWD/" "$REMOTE:$DEST/"; }
+      if [[ $# == 0 || $1 == -h || $1 == --help ]]; then
+        echo '用法: armb <命令...> | sync | shell | pull <远端路径...>'
+        echo '  armb make -j8 modules   同步并远端构建'
+        echo '  armb bash -lc "make && make check"   显式执行 shell 表达式'
+        echo '  armb pull vmlinux .config   回传多个产物'
+        echo '已按远端 IP 自动加锁，不要嵌套 flock。'
+        exit 0
+      fi
+      # 持锁的是本地父 shell，不能 exec 成会关闭额外 fd 的 SSH 客户端。
+      mkdir -p /tmp/opencode
+      exec 9>>"/tmp/opencode/remote-$ip"
+      ${pkgs.util-linux}/bin/flock -x 9
+      sync() {
+        $SSH "$REMOTE" "mkdir -p $quoted_dest" 9>&-
+        rsync -azs --exclude='.git/' -e "$SSH" "$PWD/" "$REMOTE:$DEST/" 9>&-
+      }
 
-      case "''${1:-}" in
-        ""|-h|--help)
-          echo '用法: armb <命令...> | sync | shell | pull <远端路径...>'
-          echo '  armb make -j8 modules   同步并远端构建'
-          echo '  armb pull vmlinux        回传产物'
-          exit 2 ;;
+      case "$1" in
         sync) sync ;;
-        shell) sync; exec $SSH -t "$REMOTE" "cd $DEST && exec bash -l" ;;
-        pull) shift; [ $# -gt 0 ] || { echo "armb pull: 缺少远端路径" >&2; exit 2; }
-              rsync -av -e "$SSH" "$REMOTE:$DEST/$1" . ;;
-        *) sync; exec $SSH "$REMOTE" "cd $DEST && $*" ;;
+        shell) sync; $SSH -t "$REMOTE" "cd $quoted_dest && exec bash -l" 9>&- ;;
+        pull)
+          shift
+          [ $# -gt 0 ] || { echo "armb pull: 缺少远端路径" >&2; exit 2; }
+          sources=()
+          for file in "$@"; do sources+=("$REMOTE:$DEST/$file"); done
+          rsync -avs -e "$SSH" -- "''${sources[@]}" . 9>&- ;;
+        *)
+          printf -v quoted_command ' %q' "$@"
+          sync
+          $SSH "$REMOTE" "cd $quoted_dest &&$quoted_command" 9>&- ;;
       esac
     '')
     # ── 浏览器 ────────────────────────────────────────────────

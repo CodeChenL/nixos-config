@@ -24,6 +24,8 @@ install_selected_packages() {
 
 verify_selected_packages() {
   local host="$1" manifest="$2" targets="$3" package version actual expected release
+  # 格式变量由目标机的 dpkg-query 展开，不由本地 shell 展开。
+  # shellcheck disable=SC2016
   local format='${Package}\t${Version}\t${Status}\n'
   while IFS=$'\t' read -r package version; do
     actual=$(sudo_remote "$host" "LC_ALL=C dpkg-query -W -f=$(shell_quote "$format") -- $(shell_quote "$package")") || {

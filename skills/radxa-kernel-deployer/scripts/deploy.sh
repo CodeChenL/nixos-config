@@ -76,8 +76,18 @@ locate_debs() {
 }
 
 # === 步骤 3-6: 部署单台主机 ===
-deploy_one() {
+deploy_one() (
   local host="$1" targets="$2" debs_str="$3" manifest="$4"
+  local ip
+  # 锁名和 SSH/SCP 目标必须是同一个地址，避免别名、DNS 轮询绕开串行化。
+  ip=$(getent ahostsv4 "$host" | awk 'NR == 1 {print $1}') || {
+    echo "[FAIL] 不能解析目标 IPv4：$host" >&2; return 1
+  }
+  [[ "$ip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "[FAIL] 无效的目标 IPv4：$host" >&2; return 1; }
+  mkdir -p /tmp/opencode || return 1
+  exec 9>>"/tmp/opencode/remote-$ip" || return 1
+  flock -x 9 || return 1
+  host=$ip
   local -a debs
   mapfile -t debs <<< "$debs_str"
   local has_dkms=false dkms_before="" probe_status arch=""
@@ -86,7 +96,7 @@ deploy_one() {
 
   # 将 ~ 解析为绝对路径，避免 sudo 下 ~ 展开到 /root
   local remote_dir="$REMOTE_DIR"
-  if [[ "$remote_dir" == "~" || "$remote_dir" == "~/"* ]]; then
+  if [[ "$remote_dir" == \~ || "$remote_dir" == \~/* ]]; then
     remote_dir="/home/${USER}${remote_dir:1}"
   fi
 
@@ -145,7 +155,7 @@ deploy_one() {
   fi
 
   echo "[OK] ${host} 部署完成"
-}
+)
 
 # === 主流程 ===
 version=$(detect_version)

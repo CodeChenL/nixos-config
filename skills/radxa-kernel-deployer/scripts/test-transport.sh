@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 
+getent() {
+  [[ "$1" == ahostsv4 && "$2" == mock.invalid ]] || return 1
+  printf '192.0.2.98 STREAM mock.invalid\n'
+}
+export -f getent
+
 sshpass() {
   local command="${!#}"
+  # 每次模拟传输（包括重启后的验证）都应处于同一临界区。
+  if flock -n /tmp/opencode/remote-192.0.2.98 true; then
+    echo "missing deployment lock" >&2
+    return 90
+  fi
   if [[ "$2" == scp ]]; then
     [[ "$3" == -s ]] || return 94
     printf 'scp %s\n' "$*" >> "$TEST_ROOT/commands"
@@ -68,6 +79,7 @@ apt() {
 }
 dpkg-query() {
   local package="${!#}" status='install ok installed' version=1.2-3
+  # shellcheck disable=SC2016
   [[ "$1" == -W && "$2" == '-f=${Package}\t${Version}\t${Status}\n' && "$3" == -- && "$#" == 4 ]] || return 98
   [[ "${QUERY_EXIT:-0}" == 0 ]] || return "$QUERY_EXIT"
   if [[ "$package" == "${BAD_PACKAGE:-none}" ]]; then

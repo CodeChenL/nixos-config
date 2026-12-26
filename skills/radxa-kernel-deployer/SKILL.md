@@ -42,7 +42,11 @@ keywords:
 
 脚本需在内核源码仓库根目录（含 `debian/changelog`）执行，构建产物须已在 `../` 中。
 
-本机还需 `dpkg-deb`、`tar` 和 Bash 4+。文件名只用于筛选 `.deb` 候选，脚本通过包的
+本机还需 `dpkg-deb`、`tar`、Bash 4+、`getent` 和 `flock`。脚本对每台主机解析并固定
+第一个 IPv4，在探测前取得 `/tmp/opencode/remote-<IPv4>` 排他锁，直至重启验证结束或
+该主机部署失败才释放。**直接调用，不要在外层再加同一把锁**；单独执行 SSH/SCP 仍须自行持锁。
+
+文件名只用于筛选 `.deb` 候选，脚本通过包的
 `Package`/`Version` 元数据核对包类型和 changelog 版本，再通过
 `dpkg-deb --fsys-tarfile | tar -tf -` 读取 image 内的 `boot/vmlinuz-<release>` 或
 `[usr/]lib/modules/<release>/`，得到实际目标 release。每个 release 必须有 headers 包内的
@@ -85,7 +89,7 @@ release 集合，并重新验证目标包和 image/headers 路径。等待超时
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `--hosts` | 必填 | IP/hostname，逗号分隔 |
+| `--hosts` | 必填 | IPv4 或可解析为 IPv4 的主机名，逗号分隔 |
 | `--user` | `radxa` | 远端用户名 |
 | `--password` | `radxa` | 远端密码 |
 | `--remote_dir` | `~` | 远端接收目录 |
