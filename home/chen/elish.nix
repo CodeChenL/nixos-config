@@ -3,7 +3,6 @@
 {
   imports = [
     ./default.nix
-    ./packages-cli.nix
     ./lsp.nix
   ];
 
@@ -12,15 +11,11 @@
     ./kicad.nix
   ];
 
+  # 本机禁用 dev.nix，但下面仍安装了 VS Code。
+  programs.git.settings.core.editor = "code --wait";
+
   home.packages = with pkgs; [
-    firefox
-    chromium
-    # 26.11 起 libreoffice-fresh 已弃用；libreoffice 与它同一 derivation（见 packages.nix）。
-    libreoffice
-    gimp
-    mpv
-    remmina
-    scrcpy
+    # 浏览器、办公和媒体软件由 default.nix 导入的 packages.nix 提供。
     kdePackages.yakuake
     kicad
     unstable.vscode

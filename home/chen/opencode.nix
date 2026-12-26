@@ -323,83 +323,92 @@ in
   # 注意：2026-11-05 起 permissions 全局 allow（见上方 opencode.json 注释）+ approval
   # 插件停用 + TUI permissions=autoaccept = 所有工具调用自动执行、无逐次确认。
   home.activation.materializeOpencodeCli = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    src=${pkgs.writeText "opencode-cli.json" (builtins.toJSON {
-      "$schema" = "https://opencode.ai/v2/cli.json";
-      theme = { name = "opencode"; };
-      animations = true;
-      diffs = { wrap = "word"; view = "auto"; tree = true; single = false; };
-      prompt = { paste = "compact"; image_preview = true; };
-      session = {
-        sidebar = "auto";
-        scrollbar = true;
-        thinking = "hide";
-        markdown = "rendered";
-        grouping = "auto";
-        verbosity = "high";
-        permissions = "autoaccept";
-        image_preview = true;
-        new_location = "launch";
-      };
-      tabs = { layout = "horizontal"; indicators = "status"; mode = "on"; };
-      scroll = { acceleration = true; };
-      attention = { notifications = true; sound = true; volume = 1; };
-      terminal = { copy = "manual"; };
-    })}
-    dst="$HOME/.config/opencode/cli.json"
-    # 语义相同则不动（容忍应用把 JSON 重排版），否则 rename 就地替换
-    if [ -f "$dst" ] && [ ! -L "$dst" ] && ${pkgs.python3}/bin/python3 -c \
-        "import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))==json.load(open(sys.argv[2])) else 1)" \
-        "$src" "$dst" 2>/dev/null; then
-      :
-    else
-      cp "$src" "$HOME/.config/opencode/cli.json.tmp"
-      chmod 600 "$HOME/.config/opencode/cli.json.tmp"
-      mv -f "$HOME/.config/opencode/cli.json.tmp" "$dst"
+    if [[ ! -v DRY_RUN ]]; then
+      src=${pkgs.writeText "opencode-cli.json" (builtins.toJSON {
+        "$schema" = "https://opencode.ai/v2/cli.json";
+        theme = { name = "opencode"; };
+        animations = true;
+        diffs = { wrap = "word"; view = "auto"; tree = true; single = false; };
+        prompt = { paste = "compact"; image_preview = true; };
+        session = {
+          sidebar = "auto";
+          scrollbar = true;
+          thinking = "hide";
+          markdown = "rendered";
+          grouping = "auto";
+          verbosity = "high";
+          permissions = "autoaccept";
+          image_preview = true;
+          new_location = "launch";
+        };
+        tabs = { layout = "horizontal"; indicators = "status"; mode = "on"; };
+        scroll = { acceleration = true; };
+        attention = { notifications = true; sound = true; volume = 1; };
+        terminal = { copy = "manual"; };
+      })}
+      dst="$HOME/.config/opencode/cli.json"
+      ${pkgs.coreutils}/bin/install -d -m 0700 "$(${pkgs.coreutils}/bin/dirname "$dst")"
+      # 语义相同则不动（容忍应用把 JSON 重排版），否则 rename 就地替换
+      if [ -f "$dst" ] && [ ! -L "$dst" ] && ${pkgs.python3}/bin/python3 -c \
+          "import json,sys; sys.exit(0 if json.load(open(sys.argv[1]))==json.load(open(sys.argv[2])) else 1)" \
+          "$src" "$dst" 2>/dev/null; then
+        :
+      else
+        tmp="$(${pkgs.coreutils}/bin/mktemp "$dst.XXXXXX")" || exit 1
+        if ! ${pkgs.coreutils}/bin/cp "$src" "$tmp" \
+          || ! ${pkgs.coreutils}/bin/chmod 600 "$tmp" \
+          || ! ${pkgs.coreutils}/bin/mv -f "$tmp" "$dst"; then
+          ${pkgs.coreutils}/bin/rm -f "$tmp"
+          exit 1
+        fi
+      fi
     fi
   '';
 
   # opencode-quota settings.jsonc：必须物化为普通文件（0600），不能是只读符号链接，
   # 否则插件 /quota_settings 保存会失败。运行时改动可生效到下次 switch；长期设置改这里。
   home.activation.materializeOpencodeQuotaSettings = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    src=${pkgs.writeText "opencode-quota-settings.json" (builtins.toJSON {
-      version = 6;
-      layout = {
-        barWidth = 6;
-        labelWidth = 6;
-        providerGap = 0;
-      };
-      providers = {
-        checking = {
-          minIntervalMs = 60000;
+    if [[ ! -v DRY_RUN ]]; then
+      src=${pkgs.writeText "opencode-quota-settings.json" (builtins.toJSON {
+        version = 6;
+        layout = {
+          barWidth = 6;
+          labelWidth = 6;
+          providerGap = 0;
         };
-      };
-      statusLine = {
-        home = true;
-      };
-      system = {
-        exportFile = false;
-      };
-      toast = {
-        afterQuestion = true;
-        afterReply = "always";
-        resetNotice = "all";
-      };
-    })}
-    dst="$HOME/.config/opencode/opencode-quota/settings.jsonc"
-    ${pkgs.coreutils}/bin/install -d -m 0700 "$(${pkgs.coreutils}/bin/dirname "$dst")"
-    # 语义相同则只校正权限（容忍插件写 JSONC 注释/重排版），否则 rename 就地替换
-    if [ -f "$dst" ] && [ ! -L "$dst" ] && ${pkgs.python3}/bin/python3 ${quotaSettingsEqual} "$src" "$dst" 2>/dev/null; then
-      ${pkgs.coreutils}/bin/chmod 600 "$dst"
-      ${pkgs.coreutils}/bin/chmod 700 "$(${pkgs.coreutils}/bin/dirname "$dst")"
-    else
-      tmp="$(${pkgs.coreutils}/bin/mktemp "$dst.XXXXXX")"
-      if ! ${pkgs.coreutils}/bin/cp "$src" "$tmp" \
-        || ! ${pkgs.coreutils}/bin/chmod 600 "$tmp" \
-        || ! ${pkgs.coreutils}/bin/mv -f "$tmp" "$dst"; then
-        ${pkgs.coreutils}/bin/rm -f "$tmp"
-        exit 1
+        providers = {
+          checking = {
+            minIntervalMs = 60000;
+          };
+        };
+        statusLine = {
+          home = true;
+        };
+        system = {
+          exportFile = false;
+        };
+        toast = {
+          afterQuestion = true;
+          afterReply = "always";
+          resetNotice = "all";
+        };
+      })}
+      dst="$HOME/.config/opencode/opencode-quota/settings.jsonc"
+      ${pkgs.coreutils}/bin/install -d -m 0700 "$(${pkgs.coreutils}/bin/dirname "$dst")"
+      # 语义相同则只校正权限（容忍插件写 JSONC 注释/重排版），否则 rename 就地替换
+      if [ -f "$dst" ] && [ ! -L "$dst" ] && ${pkgs.python3}/bin/python3 ${quotaSettingsEqual} "$src" "$dst" 2>/dev/null; then
+        ${pkgs.coreutils}/bin/chmod 600 "$dst"
+        ${pkgs.coreutils}/bin/chmod 700 "$(${pkgs.coreutils}/bin/dirname "$dst")"
+      else
+        tmp="$(${pkgs.coreutils}/bin/mktemp "$dst.XXXXXX")"
+        if ! ${pkgs.coreutils}/bin/cp "$src" "$tmp" \
+          || ! ${pkgs.coreutils}/bin/chmod 600 "$tmp" \
+          || ! ${pkgs.coreutils}/bin/mv -f "$tmp" "$dst"; then
+          ${pkgs.coreutils}/bin/rm -f "$tmp"
+          exit 1
+        fi
+        ${pkgs.coreutils}/bin/chmod 700 "$(${pkgs.coreutils}/bin/dirname "$dst")"
       fi
-      ${pkgs.coreutils}/bin/chmod 700 "$(${pkgs.coreutils}/bin/dirname "$dst")"
     fi
   '';
 
