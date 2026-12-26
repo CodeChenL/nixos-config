@@ -4,7 +4,7 @@
   lib,
   stdenv,
   fetchurl,
-  fetchFromGitHub,
+  cixPatchesSrc,
   buildLinux,
   runCommand,
   ...
@@ -21,17 +21,8 @@ let
   # CIX patches 现在原生支持 7.1，使用 patches-7.1 目录
   cixConfigVersion = "7.1";
 
-  # ── CIX patches & config ──────────────────────────────────────────
-  cixPatchesRev = "19f294730367";
-  cixPatchesSrc = fetchFromGitHub {
-    owner = "cixtech";
-    repo = "cix-linux-main";
-    rev = cixPatchesRev;
-    hash = "sha256-1BBS/ipb4qnhQBd24ZOvoJz58r39CPeV7RhTMt2N7rc=";
-  };
-
-  # 使用 patches-7.1 目录（原生针对 7.1 内核）
-  patchDir = "${cixPatchesSrc}/patches-7.1";
+  # 使用 flake 锁定源码的 patches-7.1 目录，保留文件名排序。
+  patchDir = "${cixPatchesSrc}/patches-${cixConfigVersion}";
   patchFiles = lib.pipe (builtins.readDir patchDir) [
     (lib.filterAttrs (_name: type: type == "regular"))
     (lib.filterAttrs (name: _: lib.hasSuffix ".patch" name))

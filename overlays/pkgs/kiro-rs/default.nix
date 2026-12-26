@@ -25,13 +25,7 @@ let
     (upstreamCommit "448a3655b5fed8c19ba03eb838c3d381b0370631" "sha256-mhjEex6xpKz+emYACljeKFKOmqpEQwtJ/K0yj8STFKw=")
   ];
   version = "2026.3.1";
-  rev = "e09625c3e7dea40aa9463d517e63f916828ef92b";
-  src = prev.fetchFromGitHub {
-    owner = "hank9999";
-    repo = "kiro.rs";
-    inherit rev;
-    hash = "sha256-YIKRZfqXJqOqMkFr9RmaGa5hAbwaCJ76VRw4zQkLR+E=";
-  };
+  src = inputs.kiro-rs-src.outPath;
   # Admin UI（Vite/React/pnpm）——rust-embed 把 admin-ui/dist 编进二进制，
   # 配置 adminApiKey 后经 /admin 提供凭据在线管理（增删/禁用/优先级/余额）。
   adminUi = prev.stdenv.mkDerivation {

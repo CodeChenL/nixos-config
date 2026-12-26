@@ -48,25 +48,20 @@
         "type": "github"
       }
     },
-    "codex-desktop-linux": {
-      "inputs": {
-        "flake-utils": "flake-utils",
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
+    "cix-linux-main": {
+      "flake": false,
       "locked": {
-        "lastModified": 1797864668,
-        "narHash": "sha256-3Zw8L2diR05R98LlOdsrwpbU9jsNW+HejTaiTBjcLWw=",
-        "owner": "ilysenko",
-        "repo": "codex-desktop-linux",
-        "rev": "6328aa6c974e8dfe2e0a7061e96a9038ae30d583",
+        "lastModified": 1783585857,
+        "narHash": "sha256-1BBS/ipb4qnhQBd24ZOvoJz58r39CPeV7RhTMt2N7rc=",
+        "owner": "cixtech",
+        "repo": "cix-linux-main",
+        "rev": "19f2947303670f2e5734d6a96ffc72a80fd9b942",
         "type": "github"
       },
       "original": {
-        "owner": "ilysenko",
-        "ref": "main",
-        "repo": "codex-desktop-linux",
+        "owner": "cixtech",
+        "repo": "cix-linux-main",
+        "rev": "19f2947303670f2e5734d6a96ffc72a80fd9b942",
         "type": "github"
       }
     },
@@ -95,7 +90,7 @@
         "nixpkgs": [
           "nixpkgs"
         ],
-        "systems": "systems_2"
+        "systems": "systems"
       },
       "locked": {
         "lastModified": 1796302173,
@@ -187,25 +182,7 @@
     },
     "flake-utils": {
       "inputs": {
-        "systems": "systems"
-      },
-      "locked": {
-        "lastModified": 1731533236,
-        "narHash": "sha256-l0KFg5HjrsfsO/JpG+r7fRrqm12kzFHyUHqHCVpMMbI=",
-        "owner": "numtide",
-        "repo": "flake-utils",
-        "rev": "11707dc2f618dd54ca8739b309ec4fc024de578b",
-        "type": "github"
-      },
-      "original": {
-        "owner": "numtide",
-        "repo": "flake-utils",
-        "type": "github"
-      }
-    },
-    "flake-utils_2": {
-      "inputs": {
-        "systems": "systems_4"
+        "systems": "systems_3"
       },
       "locked": {
         "lastModified": 1731533236,
@@ -265,6 +242,23 @@
         "type": "github"
       }
     },
+    "kiro-rs-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1790645915,
+        "narHash": "sha256-YIKRZfqXJqOqMkFr9RmaGa5hAbwaCJ76VRw4zQkLR+E=",
+        "owner": "hank9999",
+        "repo": "kiro.rs",
+        "rev": "e09625c3e7dea40aa9463d517e63f916828ef92b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hank9999",
+        "repo": "kiro.rs",
+        "rev": "e09625c3e7dea40aa9463d517e63f916828ef92b",
+        "type": "github"
+      }
+    },
     "llm-agents": {
       "inputs": {
         "bun2nix": "bun2nix",
@@ -272,7 +266,7 @@
         "nixpkgs": [
           "nixpkgs-unstable"
         ],
-        "systems": "systems_3"
+        "systems": "systems_2"
       },
       "locked": {
         "lastModified": 1797912612,
@@ -443,7 +437,7 @@
     },
     "radxa-linkr-debugger": {
       "inputs": {
-        "flake-utils": "flake-utils_2",
+        "flake-utils": "flake-utils",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -466,11 +460,12 @@
     "root": {
       "inputs": {
         "NUR": "NUR",
-        "codex-desktop-linux": "codex-desktop-linux",
+        "cix-linux-main": "cix-linux-main",
         "disko": "disko",
         "edl-ng": "edl-ng",
         "hex": "hex",
         "home-manager": "home-manager",
+        "kiro-rs-src": "kiro-rs-src",
         "llm-agents": "llm-agents",
         "models-dev": "models-dev",
         "nixos-apple-silicon": "nixos-apple-silicon",
@@ -521,21 +516,6 @@
     },
     "systems_2": {
       "locked": {
-        "lastModified": 1681028828,
-        "narHash": "sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768=",
-        "owner": "nix-systems",
-        "repo": "default",
-        "rev": "da67096a3b9bf56a91d16901293e51ba5b49a27e",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nix-systems",
-        "repo": "default",
-        "type": "github"
-      }
-    },
-    "systems_3": {
-      "locked": {
         "lastModified": 1791244623,
         "narHash": "sha256-uuanbkFk8a313Zfrxdcz8Us/yQtaxNnKJtX8v0ZPpd8=",
         "owner": "nix-systems",
@@ -549,7 +529,7 @@
         "type": "github"
       }
     },
-    "systems_4": {
+    "systems_3": {
       "locked": {
         "lastModified": 1681028828,
         "narHash": "sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768=",

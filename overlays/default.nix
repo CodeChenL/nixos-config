@@ -8,38 +8,16 @@
 
 inputs: final: prev:
 let
-  # 上游 nix/package.nix 的 fileset 漏了 apps/ 下的 HIL 测试 fixture，
-  # 导致 cmd-ng 的 include_str! 在 checkPhase 编译失败。复制源码后补进 fileset；
-  # 上游修复后可删除这里的 patch 步骤。
-  radxaLinkrDebuggerSrc = prev.runCommand "agent-debugboard-src-patched" { } ''
-    cp -a ${inputs.radxa-linkr-debugger} $out
-    chmod -R u+w "$out"
-    substituteInPlace "$out/nix/package.nix" \
-      --replace-fail '      ../cmd-ng' '      ../cmd-ng
-      ../apps/radxa_linkr_debugger/tests/model_host/test_linkr_debugger_http_net.c' \
-      --replace-fail ', wasm-bindgen-cli_0_2_121' ', wasm-bindgen-cli_0_2_121
-, aws-lc' \
-      --replace-fail '    buildInputs = [
-      cacert
-      gtk3
-      udev
-    ];' '    buildInputs = [
-      aws-lc
-      cacert
-      gtk3
-      udev
-    ];' \
-      --replace-fail '    buildInputs = [
-      cacert
-      udev
-    ];' '    buildInputs = [
-      aws-lc
-      cacert
-      udev
-    ];'
-  '';
-
-  radxaLinkrDebuggerCtl = prev.callPackage "${radxaLinkrDebuggerSrc}/nix/package.nix" { };
+  # 锁定版已包含 HIL fixture。直接导入源码中的配方，避免求值时构建目标平台的
+  # patched source；仅给 CLI 和 host 补 aws-lc，不改 wasm decoder。
+  radxaLinkrDebuggerCtl = prev.callPackage "${inputs.radxa-linkr-debugger}/nix/package.nix" {
+    rustPlatform = prev.rustPlatform // {
+      buildRustPackage = args: prev.rustPlatform.buildRustPackage (args //
+        prev.lib.optionalAttrs (builtins.elem args.cargoRoot [ "cmd-ng" "host-tools" ]) {
+          buildInputs = [ prev.aws-lc ] ++ args.buildInputs;
+        });
+    };
+  };
 
   linkrNowSkill = prev.callPackage ./pkgs/linkr-now-skill { };
 
@@ -276,7 +254,9 @@ in
   });
 
   applyDebianPatches = import ./apply-debian-patches.nix { inherit (final) lib; };
-  linux-cix-main = final.callPackage ./linux-cix-main { };
+  linux-cix-main = final.callPackage ./linux-cix-main {
+    cixPatchesSrc = inputs.cix-linux-main.outPath;
+  };
   linuxPackages-cix-main = (final.linuxKernel.packagesFor final.linux-cix-main).extend (lfinal: lprev: {
     cix-vpu-driver = final.callPackage ./cix-vpu-driver { kernel = final.linux-cix-main; };
     cix-npu-driver = final.callPackage ./cix-npu-driver { kernel = final.linux-cix-main; };

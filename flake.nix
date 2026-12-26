@@ -21,6 +21,18 @@
     # 该 fork 的 flake 不声明 nixpkgs input（继承 host nixpkgs），无需 follows
     nixos-hardware-radxa.url = "github:RadxaYuntian/nixos-hardware/radxa-clean-up";
 
+    # 补丁文件列表参与内核求值，直接读取锁定输入，不能先构建 ARM fetcher。
+    cix-linux-main = {
+      url = "github:cixtech/cix-linux-main/19f2947303670f2e5734d6a96ffc72a80fd9b942";
+      flake = false;
+    };
+
+    # buildRustPackage 的 cargoLock 在求值期读取；与实际构建共用同一份锁定源码。
+    kiro-rs-src = {
+      url = "github:hank9999/kiro.rs/e09625c3e7dea40aa9463d517e63f916828ef92b";
+      flake = false;
+    };
+
     disko = {
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -45,11 +57,6 @@
       # (t3code) need electron_44, which the stable channel does not have yet.
       url = "github:numtide/llm-agents.nix";
       inputs.nixpkgs.follows = "nixpkgs-unstable";
-    };
-
-    codex-desktop-linux = {
-      url = "github:ilysenko/codex-desktop-linux/main";
-      inputs.nixpkgs.follows = "nixpkgs";
     };
 
     # HEX 本地优先语音听写（Rust）。自带 homeManagerModules，
