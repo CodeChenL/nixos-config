@@ -8,8 +8,6 @@
   imports = [
     ../common.nix
     inputs.nixos-apple-silicon.nixosModules.apple-silicon-support
-    inputs.disko.nixosModules.disko
-    ./disko.nix
     ./hardware-configuration.nix
   ];
 
@@ -45,8 +43,8 @@
   networking.networkmanager.wifi.backend = "iwd";
   networking.useDHCP = lib.mkForce false;
 
-  # 保数据改装：Debian 侧 chen 是 uid=101，NixOS 这边保持标准 uid=1000，
-  # 安装后重启前需执行（Debian 侧 root）：chown -R 1000:100 /home/chen
+  # Debian 侧 chen 是 uid=101，NixOS 自动分配 UID。安装后、重启前按目标系统的
+  # 账户表交接文件所有权，见 docs/chen-asahi-linux-install-runbook.md 第 7 节。
   users.users.chen.extraGroups = [
     "audio"
     "docker"
@@ -91,10 +89,7 @@
   # Docker：构建工作流需要。
   virtualisation.docker.enable = true;
 
-  # 账户声明式化：/etc/passwd|group 改由 NixOS 全权管理，chen 回到默认
-  # uid 1000 + NixOS 组表（Debian 遗留 GID 合并与 gid 1 wheel/daemon 冲突
-  # 随之消解）。root 口令入配（ChenIdeaCentre 家规）。
-  # 切换后需执行：chown -R 1000:100 /home/chen
+  # /etc/passwd 和 /etc/group 由 NixOS 全权管理，不合并 Debian 的旧组表。
   users.mutableUsers = false;
   users.users.root.hashedPassword = "$6$U08NL8VYdyU0hMhR$4i9/rR2QE2oDJw7SC6nT7.0/Dw5sR77kk02sVqxBF.R4oORCgaUpvBv6QeZXVR5xK2wCNeYURWN2l4kdDQ/iz/";
   services.pipewire = {
