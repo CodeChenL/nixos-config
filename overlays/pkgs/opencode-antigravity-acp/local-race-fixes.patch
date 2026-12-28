@@ -672,17 +672,31 @@ index d7058e1..7d11cae 100644
                    bridge.finishTurnCleanStop(
                      s,
                      turn,
+diff --git a/src/shell-bridge.ts b/src/shell-bridge.ts
+index b985504..6a2c96f 100644
+--- a/src/shell-bridge.ts
++++ b/src/shell-bridge.ts
+@@ -4,7 +4,7 @@ export const SHELL_DESCRIPTION =
+   "Run a command in OpenCode. Use for commands the user wants to monitor in the Shell tab or move to the background with Ctrl+B."
+
+ const SHELL_PREAMBLE =
+-  "Use the oc/shell MCP tool for terminal commands instead of run_command so the user can monitor them in OpenCode and press Ctrl+B. " +
++  'Use the oc/shell MCP tool (via call_mcp_tool with ServerName "oc" and ToolName "shell" when lazy-loaded) for terminal commands instead of run_command so the user can monitor them in OpenCode and press Ctrl+B. ' +
+   "Run in the foreground unless the user requests background execution. If denied or unavailable, stop and report it without retrying through another tool."
+
+ interface ShellSession {
 diff --git a/test/local-race-fixes.test.ts b/test/local-race-fixes.test.ts
 new file mode 100644
-index 0000000..6ffa4d4
+index 0000000..30d46bd
 --- /dev/null
 +++ b/test/local-race-fixes.test.ts
-@@ -0,0 +1,484 @@
+@@ -0,0 +1,501 @@
 +import { describe, expect, test } from "bun:test"
 +import { EventEmitter } from "node:events"
 +import { Effect } from "effect"
 +import { AcpProcess } from "../src/acp-client.js"
 +import { SessionBridgeManager } from "../src/session-bridge.js"
++import { ShellBridge } from "../src/shell-bridge.js"
 +
 +function deferred<T = void>() {
 +  let resolve!: (value: T) => void
@@ -1160,5 +1174,21 @@ index 0000000..6ffa4d4
 +    expect(s.activeTurn).toBe(currentTurn)
 +    s.activeTurn = undefined
 +    await bridge.disposeAll()
++  })
++
++  test("shell preamble clarifies lazy call_mcp_tool invocation", () => {
++    const bridge = new ShellBridge(["shell"])
++    const preamble = bridge.preamble({
++      codeModeEnabled: true,
++      mode: "default",
++      contextSnapshot: {
++        agent: "build",
++        mcpSafeToOriginal: new Map([["shell", "shell"]]),
++      },
++    })
++    expect(preamble).toContain("oc/shell")
++    expect(preamble).toContain("call_mcp_tool")
++    expect(preamble).toContain('ServerName "oc"')
++    expect(preamble).toContain('ToolName "shell"')
 +  })
 +})

@@ -1,0 +1,50 @@
+--- a/README.md
++++ b/README.md
+@@ -225,6 +225,7 @@ Set these in the environment of the process that loads the plugin.
+ | :--- | :--- |
+ | `ANTIGRAVITY_ACP_CODE_MODE` | `off` starts new sessions in Pure ACP, `on` in Code Mode. Overrides the `codeMode` plugin option. See [Default tool bridge](#default-tool-bridge). |
+ | `ANTIGRAVITY_ACP_NATIVE_TOOLS` | On by default; `off` restores `acp_<name>` and raw inputs. |
++| `ANTIGRAVITY_ACP_TITLE_SYNC` | On by default (replaces only OpenCode's placeholder title); `off` disables syncing `agy acp` `session_info_update` titles. |
+ | `ANTIGRAVITY_ACP_PREAMBLE` | `off` disables both the file preamble and the Code Mode shell hint. |
+ | `ANTIGRAVITY_ACP_PREAMBLE_FILE` | Overrides `~/.config/opencode/antigravity-acp-preamble.md`. |
+ | `ANTIGRAVITY_ACP_DEBUG_TOOLS` | Only `1` enables logging. |
+--- a/src/session-bridge.ts
++++ b/src/session-bridge.ts
+@@ -2526,6 +2526,7 @@ export class SessionBridgeManager {
+   private handleAcpUpdate(s: BridgeSession, update: AcpSessionUpdate): void {
+     const kind = update.sessionUpdate
+     if (kind === "session_info_update" && typeof update.title === "string" && update.title.trim()) {
++      if (process.env.ANTIGRAVITY_ACP_TITLE_SYNC === "off") return
+       const title = update.title.trim()
+       if (s.lastTitleSent !== title && !s.titleUpdating) {
+         // Only replace OpenCode's placeholder title, never one the user set, and remember the
+--- a/test/plugin.test.ts
++++ b/test/plugin.test.ts
+@@ -3336,6 +3336,27 @@ describe("Auxiliary session hooks, fallback title, parameterized data: URIs", ()
+       }
+     })
+
++    test("ignores session_info_update titles when ANTIGRAVITY_ACP_TITLE_SYNC=off", async () => {
++      const prev = process.env.ANTIGRAVITY_ACP_TITLE_SYNC
++      process.env.ANTIGRAVITY_ACP_TITLE_SYNC = "off"
++      try {
++        for (const current of [DEFAULT_TITLE, undefined] as const) {
++          const { bridge, applied, attempts, runTurn, settled } = makeTitleBridge({
++            currentTitle: () => current,
++            updates: ["Agy Title"],
++          })
++          await runTurn("ses-title-off")
++          await settled("ses-title-off")
++          expect(attempts).toEqual([])
++          expect(applied).toEqual([])
++          await bridge.disposeAll()
++        }
++      } finally {
++        if (prev === undefined) delete process.env.ANTIGRAVITY_ACP_TITLE_SYNC
++        else process.env.ANTIGRAVITY_ACP_TITLE_SYNC = prev
++      }
++    })
++
+     test("a failed title update is retried by the next identical suggestion", async () => {
+       let fail = true
+       const { bridge, applied, attempts, runTurn, settled } = makeTitleBridge({
