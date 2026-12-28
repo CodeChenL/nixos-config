@@ -1,6 +1,7 @@
 let
   model = id: variant: { inherit id variant; };
-  k31 = model "kimi-code-plan-cn/k3.1-pro-highspeed" "max";
+  # 暂时注释 Kimi（k31），不再参与各角色及 orchestrator 的 fallback 链；恢复时取消注释即可。
+  # k31 = model "kimi-code-plan-cn/k3.1-pro-highspeed" "max";
   # 家族首发模型（preset 按首发模型分；astra/sol 槽位保留，当前统一用 GPT-6.3 Astra）：
   #   opus55      = Claude Opus 5.5（变体均自适应 thinking，无独立 think 档；
   #                 走 Sub2API /v1 端点，#max → output_config.effort=max，思考深度可调）
@@ -56,21 +57,49 @@ let
   # designer 的 Opus 占家族套的第 2 首发位（k31 首发、GPT 槽第 3 位）。
   # preset 与顶层 agents（skills/mcps）按字段合并，顶层不写 model 即不覆盖。3.0.11
   # 恢复了 per-agent skills/mcps 注册默认项（ADR-006），与 OpenCode 全局 permissions 并用。
+  # 当前已暂时注释各链中的 k31，恢复 Kimi 时取消注释即可。
   # orchestrator 不进 preset：preset 一旦设置 orchestrator.model 就会固定
   # 主会话模型（stripOrchestratorModel 失效），其 fallback 链留在顶层 agents。
   mkFamily = head: gpt2: restTail: searchTail: {
     explorer = searchTail;
-    oracle = [ head k31 ] ++ restTail;
-    designer = [ k31 head ] ++ restTail;
-    fixer = [ k31 gpt2 ] ++ restTail;
-    observer = [ k31 gpt2 ] ++ restTail;
+    oracle = [
+      head
+      # k31
+    ] ++ restTail;
+    designer = [
+      # k31
+      head
+    ] ++ restTail;
+    fixer = [
+      # k31
+      gpt2
+    ] ++ restTail;
+    observer = [
+      # k31
+      gpt2
+    ] ++ restTail;
   };
   mkFamilyAll = head: gpt2: restTail: searchTail: {
     explorer = [ head ] ++ searchTail;
-    oracle = [ head k31 ] ++ restTail;
-    designer = [ k31 head solHead ] ++ restTail;
-    fixer = [ head k31 gpt2 ] ++ restTail;
-    observer = [ head k31 gpt2 ] ++ restTail;
+    oracle = [
+      head
+      # k31
+    ] ++ restTail;
+    designer = [
+      # k31
+      head
+      solHead
+    ] ++ restTail;
+    fixer = [
+      head
+      # k31
+      gpt2
+    ] ++ restTail;
+    observer = [
+      head
+      # k31
+      gpt2
+    ] ++ restTail;
   };
   lineups = {
     opus55 = mkFamilyAll claude solExec rest restSearch;
@@ -85,7 +114,11 @@ let
   # orchestrator 的 fallback 链（stripOrchestratorModel=true 时主模型始终由
   # /model 手选，数组只是失败切换链）：三家族 + 快速档依次兜底。
   # astraHead 与 solHead 目前同为 GPT-6.3 Astra，链里只放一次；以后分档时把 solHead 补回。
-  orchestratorFallback = [ claude astraHead k31 ] ++ rest;
+  orchestratorFallback = [
+    claude
+    astraHead
+    # k31
+  ] ++ rest;
   agentBody = {
     skills = [ "*" ];
     mcps = [ "*" ];
@@ -102,8 +135,8 @@ in
   multiplexer.type = "none";
 
   # 五套阵容按首发模型分；默认 = astra（astra/sol 当前统一用 GPT-6.3 Astra）。按需分配：oracle 家族 head 首发，
-  # designer/fixer/observer 降档 k3.1-pro-highspeed 首发（designer 第 2 位家族
-  # head，fixer/observer 第 2 位 Sol 兜底），explorer 检索链首发；
+  # designer/fixer/observer 原为 k3.1-pro-highspeed 首发（当前已注释 k31，顺延至下一槽位：
+  # designer 家族 head，fixer/observer Sol 兜底），explorer 检索链首发；
   # astra-fast/sol-fast 为 -fast 通道变种。切换：
   # /preset opus55|astra|astra-fast|sol|sol-fast（当前会话即时生效，只影响
   # 子代理推理设置）或 OH_MY_OPENCODE_SLIM_PRESET=<name>；改这里的 preset

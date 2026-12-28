@@ -81,20 +81,19 @@ AGY ACP 额度走 `OPENCODE_QUOTA_AGY_CLI=1` + `OPENCODE_AGY_PATH` 调用
 每个角色保留跨 provider 的备用模型链。
 
 模型阵容按**首发模型**分五套 **preset**（`preset` 为默认激活），**按需分配**：
-`oracle` 是重推理岗、家族 head 首发；`designer`/`fixer`/`observer` 要的是快与
-视觉（Kimi K3.1 系含图像输入），统一 Kimi K3.1 Pro Highspeed 首发，其中
-`designer` 的家族 head 上到**第 2 首发位**（设计判断受益强模型）；`explorer`
-是检索岗、走检索链首发。当前 `astra` 与 `sol` 槽都使用 GPT-6.3 Astra；
+`oracle` 是重推理岗、家族 head 首发；`designer`/`fixer`/`observer` 原以 Kimi K3.1
+Pro Highspeed 首发（当前已在 `opencode-slim.nix` 中暂时注释 `k31`，顺延至下一槽位），
+`explorer` 是检索岗、走检索链首发。当前 `astra` 与 `sol` 槽都使用 GPT-6.3 Astra；
 `-fast` 变种把套内 GPT 模型换成 `-fast` 通道，并把统一尾巴的 MiMo 槽换成
 `mimo-v2.6-pro-ultraspeed`。
 
 | preset | `oracle` | `designer` | `fixer`/`observer` | 说明 |
 | --- | --- | --- | --- | --- |
-| `opus55` | Opus 5.5 max → K31 | K31 → Opus 5.5 max → GPT-6.3 Astra xhigh | Opus 5.5 max → K31 → GPT-6.3 Astra xhigh | 思考深度经 `output_config.effort` 可调（无需 -thinking 模型） |
-| `astra`（默认） | GPT-6.3 Astra xhigh → K31 | K31 → GPT-6.3 Astra xhigh | K31 → GPT-6.3 Astra xhigh | 重推理家族 |
-| `astra-fast` | GPT-6.3 Astra Fast xhigh → K31 | K31 → GPT-6.3 Astra Fast xhigh | K31 → GPT-6.3 Astra Fast xhigh | `astra` 的 -fast 通道变种 |
-| `sol` | GPT-6.3 Astra xhigh → K31 | K31 → GPT-6.3 Astra xhigh | K31 → GPT-6.3 Astra xhigh | 当前与 `astra` 同一模型 |
-| `sol-fast` | GPT-6.3 Astra Fast xhigh → K31 | K31 → GPT-6.3 Astra Fast xhigh | K31 → GPT-6.3 Astra Fast xhigh | `sol` 的 -fast 通道变种 |
+| `opus55` | Opus 5.5 max | Opus 5.5 max → GPT-6.3 Astra xhigh | Opus 5.5 max → GPT-6.3 Astra xhigh | 思考深度经 `output_config.effort` 可调（`k31` 已注释） |
+| `astra`（默认） | GPT-6.3 Astra xhigh | GPT-6.3 Astra xhigh | GPT-6.3 Astra xhigh | 重推理家族（`k31` 已注释） |
+| `astra-fast` | GPT-6.3 Astra Fast xhigh | GPT-6.3 Astra Fast xhigh | GPT-6.3 Astra Fast xhigh | `astra` 的 -fast 通道变种（`k31` 已注释） |
+| `sol` | GPT-6.3 Astra xhigh | GPT-6.3 Astra xhigh | GPT-6.3 Astra xhigh | 当前与 `astra` 同一模型（`k31` 已注释） |
+| `sol-fast` | GPT-6.3 Astra Fast xhigh | GPT-6.3 Astra Fast xhigh | GPT-6.3 Astra Fast xhigh | `sol` 的 -fast 通道变种（`k31` 已注释） |
 
 普通套在表列模型之后统一接 `mimo-v2.6-pro` →
 `deepseek/deepseek-flash` max → `minimax-cn-coding-plan/DeepSeek-Flash` max →
@@ -104,7 +103,7 @@ AGY ACP 额度走 `OPENCODE_QUOTA_AGY_CLI=1` + `OPENCODE_AGY_PATH` 调用
 `gpt-6-luna-fast` → MiMo 槽 → `MiniMax-M4`；
 `opus55` 的 `explorer` 在最前增加 Claude Opus 5.5。
 `orchestrator` 主模型始终由 `/model` 手选，其 fallback 链为
-`claude → gpt-6.3-astra → k31` 后接上述统一尾巴（`astraHead` 与 `solHead`
+`claude → gpt-6.3-astra` 后接上述统一尾巴（`k31` 已注释；`astraHead` 与 `solHead`
 当前相同，链中只保留一次）。
 切换：`/preset opus55|astra|astra-fast|sol|sol-fast`（当前会话即时生效，只影响
 子代理推理设置）或 `OH_MY_OPENCODE_SLIM_PRESET=<name>`；改配置的 `preset` 值
