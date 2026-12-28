@@ -1,0 +1,1017 @@
+diff --git a/features/files/src/cache_budget.rs b/features/files/src/cache_budget.rs
+index 9d41c72..43bbd90 100644
+--- a/features/files/src/cache_budget.rs
++++ b/features/files/src/cache_budget.rs
+@@ -40,6 +40,11 @@ pub(crate) const HIDDEN_DOC_BUDGET: usize = 16 * 1024 * 1024;
+ #[cfg(target_arch = "wasm32")]
+ pub(crate) const HIDDEN_DOC_BUDGET: usize = 2 * 1024 * 1024;
+
++/// Global byte budget across hidden `ws.videos` players on `wasm32` (authenticated media holds
++/// up to 64 MiB per tab in browser memory blobs).
++#[cfg(target_arch = "wasm32")]
++pub(crate) const HIDDEN_WEB_MEDIA_BUDGET: usize = 16 * 1024 * 1024;
++
+ /// Hidden docs at or above this size are evicted before small source files when enforcing
+ /// [`HIDDEN_DOC_BUDGET`], so a single 20 MiB log does not evict dozens of 20 KiB `.rs` tabs.
+ pub(crate) const LARGE_DOC_THRESHOLD: usize = 512 * 1024;
+@@ -117,7 +122,6 @@ impl FilesPane {
+                         .saturating_add(k.len())
+                         .saturating_add(std::mem::size_of::<((String, String), u64)>() + 1);
+                 }
+-                #[cfg(not(target_arch = "wasm32"))]
+                 if self.auth_videos.is_loading(sid, k) || self.auth_videos.has_failed(sid, k) {
+                     docs = docs
+                         .saturating_add(sid.len())
+@@ -154,7 +158,6 @@ impl FilesPane {
+                 docs = docs
+                     .saturating_add(k.capacity())
+                     .saturating_add(video.estimated_bytes());
+-                #[cfg(not(target_arch = "wasm32"))]
+                 if (self.auth_videos.is_loading(sid, k) || self.auth_videos.has_failed(sid, k))
+                     && !ws.docs.contains_key(k)
+                 {
+@@ -254,6 +257,7 @@ impl FilesPane {
+                     || !ws.docs.is_empty()
+                     || !ws.tables.is_empty()
+                     || !ws.html.is_empty()
++                    || !ws.videos.is_empty()
+                     || !ws.pdfs.is_empty()
+                     || !ws.evicted_previews.is_empty()
+                     || !ws.evicted_docs.is_empty()
+@@ -272,6 +276,10 @@ impl FilesPane {
+         for (_, img) in sess.images.drain() {
+             img.drop_pixels_off_ui();
+         }
++        #[cfg(target_arch = "wasm32")]
++        for (_, video) in sess.videos.drain() {
++            video.player.pause();
++        }
+         for table in sess.tables.values() {
+             sess.table_find.forget(table);
+         }
+@@ -432,6 +440,33 @@ impl SessionFiles {
+         crate::shrink_if_empty(&mut self.doc_last_used);
+         pdf.bytes
+     }
++
++    /// Drops an unmounted `tab_opened` / `script_loaded` web media player and its placeholder doc,
++    /// pausing playback first and recording `path` in `evicted_docs` so switching back reloads it.
++    #[cfg(target_arch = "wasm32")]
++    pub(crate) fn evict_video(&mut self, path: &str) -> bool {
++        let Some(video) = self.videos.remove(path) else {
++            return false;
++        };
++        video.player.pause();
++        drop(video);
++        if let Some(mut doc) = self.docs.remove(path) {
++            doc.release_buffers_off_ui();
++        }
++        self.doc_last_used.remove(path);
++        self.script_loaded.remove(path);
++        if self.script_loaded.is_empty() && self.script_loaded.capacity() > 8 {
++            self.script_loaded.shrink_to_fit();
++        }
++        if self.tab_opened.contains(path) {
++            self.evicted_docs.insert(path.to_owned());
++        }
++        self.docs_rev = self.docs_rev.wrapping_add(1);
++        shrink_map_slack(&mut self.docs);
++        crate::shrink_if_empty(&mut self.videos);
++        crate::shrink_if_empty(&mut self.doc_last_used);
++        true
++    }
+ }
+
+ fn string_set_bytes(set: &HashSet<String>) -> usize {
+@@ -553,6 +588,8 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
+     let mut hl_victims: Vec<(String, String)> = Vec::new();
+     let mut preview_victims: Vec<(String, String)> = Vec::new();
+     let mut doc_victims: Vec<(String, String)> = Vec::new();
++    #[cfg(target_arch = "wasm32")]
++    let mut video_victims: Vec<(String, String)> = Vec::new();
+
+     {
+         let active_sid = host.active_session_id();
+@@ -693,10 +730,46 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
+                     doc_victims.push((sid, path));
+                 }
+             }
++
++            #[cfg(target_arch = "wasm32")]
++            {
++                let mut video_total: usize = 0;
++                let mut eligible_videos: Vec<(String, String, u64, usize)> = Vec::new();
++                for (sid, ws) in &pane.sessions {
++                    for (path, video) in &ws.videos {
++                        if is_pinned(sid, path)
++                            || pane.is_fullscreen_video_path(sid, path)
++                            || !ws.is_evictable_owner(path)
++                            || pane.video_loading(sid, path)
++                            || crate::data::read_directory(host, sid, path).is_none()
++                        {
++                            continue;
++                        }
++                        let bytes = video.estimated_bytes();
++                        video_total = video_total.saturating_add(bytes);
++                        let used = ws.doc_last_used.get(path).copied().unwrap_or(0);
++                        eligible_videos.push((sid.clone(), path.clone(), used, bytes));
++                    }
++                }
++                if video_total > HIDDEN_WEB_MEDIA_BUDGET {
++                    eligible_videos.sort_unstable_by_key(|(_, _, used, _)| *used);
++                    for (sid, path, _, bytes) in eligible_videos {
++                        if video_total <= HIDDEN_WEB_MEDIA_BUDGET {
++                            break;
++                        }
++                        video_total = video_total.saturating_sub(bytes);
++                        video_victims.push((sid, path));
++                    }
++                }
++            }
+         }
+     }
+
+-    if hl_victims.is_empty() && preview_victims.is_empty() && doc_victims.is_empty() {
++    #[cfg(not(target_arch = "wasm32"))]
++    let no_video_victims = true;
++    #[cfg(target_arch = "wasm32")]
++    let no_video_victims = video_victims.is_empty();
++    if hl_victims.is_empty() && preview_victims.is_empty() && doc_victims.is_empty() && no_video_victims {
+         return false;
+     }
+
+@@ -727,5 +800,13 @@ pub(crate) fn trim_hidden_caches(host: &mut dyn FilesHost, visible: &[(String, S
+             structural_change |= ws.evict_doc(&path);
+         }
+     }
++    #[cfg(target_arch = "wasm32")]
++    for (sid, path) in video_victims {
++        pane.reads.clear(&sid, &path);
++        pane.forget_video_auth(&sid, &path);
++        if let Some(ws) = pane.sessions.get_mut(&sid) {
++            structural_change |= ws.evict_video(&path);
++        }
++    }
+     structural_change
+ }
+diff --git a/features/files/src/data.rs b/features/files/src/data.rs
+index 813b50d..b9c81ec 100644
+--- a/features/files/src/data.rs
++++ b/features/files/src/data.rs
+@@ -298,10 +298,7 @@ impl crate::FilesPane {
+     /// O(1) check of non-session fields that can become active without bumping `Tracked<FilesPane>`.
+     #[inline]
+     fn has_direct_pending_work(&self) -> bool {
+-        #[cfg(not(target_arch = "wasm32"))]
+         let loading_auth_video = self.auth_videos.has_loading();
+-        #[cfg(target_arch = "wasm32")]
+-        let loading_auth_video = false;
+         loading_auth_video
+             || self.fullscreen_video_needs_reconcile()
+             || self.pending_dir_batches.get() > 0
+diff --git a/features/files/src/lib.rs b/features/files/src/lib.rs
+index 943603e..eba6369 100644
+--- a/features/files/src/lib.rs
++++ b/features/files/src/lib.rs
+@@ -517,8 +517,7 @@ pub struct FilesPane {
+     /// Each file's reads (`content`), and each spawned read attempt's originating server base URL.
+     pub reads: content::Reads,
+     pub(crate) read_servers: HashMap<u64, String>,
+-    /// Authenticated remote video downloads (`Authorization` header -> `TempMediaFile`).
+-    #[cfg(not(target_arch = "wasm32"))]
++    /// Authenticated remote media loads (native temp files/tickets or wasm Web URLs).
+     pub(crate) auth_videos: video::AuthVideoDownloads,
+     /// In-flight byte-preserving file downloads from the artifact preview menu.
+     pub(crate) downloads: download::FileDownloads,
+@@ -600,7 +599,6 @@ impl Default for FilesPane {
+             read_width: markdown::ReadWidth::default(),
+             reads: Default::default(),
+             read_servers: HashMap::new(),
+-            #[cfg(not(target_arch = "wasm32"))]
+             auth_videos: Default::default(),
+             downloads: Default::default(),
+             watches: Default::default(),
+@@ -778,19 +776,9 @@ impl FilesPane {
+     }
+ }
+
+-#[cfg(not(target_arch = "wasm32"))]
+ impl FilesPane {
+     pub fn video_loading(&self, sid: &str, path: &str) -> bool { self.auth_videos.is_loading(sid, path) }
+     pub(crate) fn video_auth_failed(&self, sid: &str, path: &str) -> bool { self.auth_videos.has_failed(sid, path) }
+     pub fn forget_video_auth(&mut self, sid: &str, path: &str) { self.auth_videos.clear(sid, path); }
+     pub(crate) fn forget_video_auth_session(&mut self, sid: &str) { self.auth_videos.forget_session(sid); }
+ }
+-
+-#[cfg(target_arch = "wasm32")]
+-#[allow(unused_variables)]
+-impl FilesPane {
+-    pub fn video_loading(&self, sid: &str, path: &str) -> bool { false }
+-    pub(crate) fn video_auth_failed(&self, sid: &str, path: &str) -> bool { false }
+-    pub fn forget_video_auth(&mut self, sid: &str, path: &str) {}
+-    pub(crate) fn forget_video_auth_session(&mut self, sid: &str) {}
+-}
+diff --git a/features/files/src/links/file.rs b/features/files/src/links/file.rs
+index 3b6c3a4..79c4029 100644
+--- a/features/files/src/links/file.rs
++++ b/features/files/src/links/file.rs
+@@ -141,8 +141,8 @@ pub(crate) fn open_workspace_directory(host: &mut dyn FilesHost, sid: &str, rel_
+ /// A workspace read returns 404 when a directory symlink leads outside the physical root.
+ /// Only retry a clicked link, as an outside file, never a background or plugin document read.
+ fn outside_symlink_target(host: &dyn FilesHost, sid: &str, path: &str) -> Option<String> {
+-    // Local PDF and video refusals also show as missing. Keep their stricter confinement.
+-    if data::is_outside(path) || pdf::is_pdf(path) || video::is_video(path) || !host.live_server()?.is_local() {
++    // Local PDF and media refusals also show as missing. Keep their stricter confinement.
++    if data::is_outside(path) || pdf::is_pdf(path) || video::is_file_media(path) || !host.live_server()?.is_local() {
+         return None;
+     }
+     let (parent, name) = path.rsplit_once('/')?;
+diff --git a/features/files/src/ops.rs b/features/files/src/ops.rs
+index 834c1c2..60e5a52 100644
+--- a/features/files/src/ops.rs
++++ b/features/files/src/ops.rs
+@@ -197,11 +197,15 @@ impl crate::FilesPane {
+         after: impl FnOnce(&mut crate::SessionFiles, Option<rune::Waker>),
+     ) {
+         self.reads.clear(sid, path);
++        let dseq = self.next_doc_seq();
+         let (wrap, waker) = (self.wrap, self.waker.clone());
+         let mut doc = wrap.doc(path, "");
+         init(&mut doc);
+         let ws = self.sessions.entry(sid.to_owned()).or_default();
++        ws.evicted_docs.remove(path);
++        ws.too_large.remove(path);
+         ws.docs.insert(path.to_owned(), doc);
++        ws.doc_last_used.insert(path.to_owned(), dseq);
+         ws.docs_rev = ws.docs_rev.wrapping_add(1);
+         after(ws, waker);
+     }
+@@ -356,11 +360,11 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
+     };
+     bind_live_session_dir(host, session_id, &server.base, &directory);
+
+-    // A video streams into its player where it lies: nothing is read first. One that
+-    // can't play is read as any other file, and shows as the binary file it is. When a stale
++    // A video (or audio on wasm32) streams into its player where it lies: nothing is read first.
++    // One that can't play is read as any other file, and shows as binary. When a stale
+     // reload arrives (e.g. a file changed while its session was off-screen), discard any prior
+     // failed player or auth failure so a repaired/completed video retries cleanly.
+-    if video::is_video(path) {
++    if video::is_file_media(path) {
+         let ticket_expired = host.files().sessions.get(session_id)
+             .and_then(|w| w.videos.get(path))
+             .is_some_and(video::FileVideo::ticket_expired);
+@@ -390,15 +394,15 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
+             };
+             if let Some(source) = video::source(Some(&server), &video_dir, path) {
+                 host.files_mut().clear_read_and_set_doc(session_id, path, |d| d.set_binary(0), |ws, waker| {
+-                    ws.videos.insert(path.to_owned(), video::FileVideo::new(&source, waker));
++                    ws.videos.insert(path.to_owned(), video::FileVideo::new(source.into(), video::is_audio(path), waker));
+                 });
+                 return;
+             }
+             // On a native local server, `source() == None` means confinement refused a symlink/junction
+             // or missing file: never fall back to `/api/fs/read/...`. Remove any stale player and
+             // insert a terminal Missing doc so OpenDocument stops re-requesting on every render.
+-            // On wasm32, `video::source` returns `None` for any authenticated server (local or remote),
+-            // which intentionally falls through to `read_file` below.
++            // On either target, `video::source` returns `None` for an authenticated server and
++            // falls through to the existing asynchronous authenticated loader below.
+             #[cfg(not(target_arch = "wasm32"))]
+             if server.is_local() && !crate::data::is_machine_file(path) {
+                 host.files_mut().clear_read_and_set_doc(session_id, path, |d| d.set_missing(), |ws, _| {
+@@ -406,18 +410,33 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
+                 });
+                 return;
+             }
+-            // Password-protected remote server: never put `auth_token` in a URL; download via
+-            // `Authorization` header off the UI thread on native (on wasm32 fall through to `read_file`).
+-            #[cfg(not(target_arch = "wasm32"))]
++            // Password-protected server: never put `auth_token` in a URL. Native downloads via
++            // `Authorization`; wasm32's shared helper returns an owned Web `MediaSource`.
+             if server.has_auth() {
+                 let pane = host.files_mut();
+                 pane.reads.clear(session_id, path);
+                 let waker = pane.waker.clone();
+                 if pane.auth_videos.start(&server, &video_dir, session_id, path, waker) {
++                    if let Some(ws) = pane.sessions.get_mut(session_id) {
++                        ws.evicted_docs.remove(path);
++                        ws.too_large.remove(path);
++                    }
+                     pane.ensure_placeholder_doc(session_id, path);
+                     return;
+                 }
+             }
++        } else {
++            #[cfg(target_arch = "wasm32")]
++            if host.files().video_auth_failed(session_id, path)
++                && host
++                    .files()
++                    .sessions
++                    .get(session_id)
++                    .and_then(|w| w.docs.get(path))
++                    .is_some_and(|d| d.content().is_failed())
++            {
++                return;
++            }
+         }
+     }
+
+@@ -573,7 +592,7 @@ pub fn open_workspace_file_viewer(
+ /// after opening the tab (never `true` for videos or placeholder `Loading` docs with no read
+ /// running yet).
+ pub fn prepare_preview_reload(host: &mut dyn FilesHost, sid: &str, path: &str) -> bool {
+-    if video::is_video(path) {
++    if video::is_file_media(path) {
+         let pane = host.files_mut();
+         pane.reads.clear(sid, path);
+         pane.forget_video_auth(sid, path);
+diff --git a/features/files/src/poll.rs b/features/files/src/poll.rs
+index c3db07f..867f4c2 100644
+--- a/features/files/src/poll.rs
++++ b/features/files/src/poll.rs
+@@ -263,6 +263,10 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
+         let track_visible = host.files().has_tracked_files();
+         let visible_files = if track_visible { host.visible_file_tabs() } else { Vec::new() };
+         if track_visible && visible_files != host.files().shown_visible {
++            #[cfg(target_arch = "wasm32")]
++            {
++                changed |= video::pause_hidden(host, &visible_files);
++            }
+             {
+                 let pane = host.files_mut();
+                 pane.shown_visible.clone_from(&visible_files);
+diff --git a/features/files/src/sweep.rs b/features/files/src/sweep.rs
+index ec0427c..dd4c867 100644
+--- a/features/files/src/sweep.rs
++++ b/features/files/src/sweep.rs
+@@ -106,6 +106,15 @@ impl FilesPane {
+                             && !self.reads.running(sid, p)
+                             && !is_pinned(sid, p)
+                     }))
++                || (cfg!(target_arch = "wasm32")
++                    && is_live
++                    && !keep_active_media
++                    && ws.videos.keys().any(|p| {
++                        ws.is_evictable_owner(p)
++                            && !self.video_loading(sid, p)
++                            && !self.is_fullscreen_video_path(sid, p)
++                            && !is_pinned(sid, p)
++                    }))
+                 || (ws.diagram.has_any()
+                     && !keep_active_media
+                     && !diagram_owned_by_plugin(ws))
+@@ -143,6 +152,13 @@ impl FilesPane {
+                 && ws.pdfs.iter().any(|(p, pdf)| {
+                     pdf.has_bytes() && ws.is_evictable_owner(p) && !self.reads.running(sid, p)
+                 }))
++            || (cfg!(target_arch = "wasm32")
++                && is_live
++                && ws.videos.keys().any(|p| {
++                    ws.is_evictable_owner(p)
++                        && !self.video_loading(sid, p)
++                        && !self.is_fullscreen_video_path(sid, p)
++                }))
+             || (ws.diagram.has_any() && !diagram_owned_by_plugin(ws))
+             || ws.code_paths.keys().any(|p| !ws.docs.contains_key(p))
+             || !matches!(ws.search, crate::Search::Idle)
+@@ -182,6 +198,8 @@ pub fn sweep_files(host: &mut dyn FilesHost, mode: FilesSweepMode) -> bool {
+     let mut preview_victims: Vec<(String, String)> = Vec::new();
+     let mut hl_victims: Vec<(String, String)> = Vec::new();
+     let mut pdf_victims: Vec<(String, String)> = Vec::new();
++    #[cfg(target_arch = "wasm32")]
++    let mut video_victims: Vec<(String, String)> = Vec::new();
+     let mut diagram_sessions: Vec<String> = Vec::new();
+     let mut doc_victims: Vec<(String, String)> = Vec::new();
+
+@@ -216,6 +234,17 @@ pub fn sweep_files(host: &mut dyn FilesHost, mode: FilesSweepMode) -> bool {
+                         pdf_victims.push((sid.clone(), path.clone()));
+                     }
+                 }
++                #[cfg(target_arch = "wasm32")]
++                for path in ws.videos.keys() {
++                    if ws.is_evictable_owner(path)
++                        && !pane.video_loading(sid, path)
++                        && !pane.is_fullscreen_video_path(sid, path)
++                        && !is_pinned(sid, path)
++                        && crate::data::read_directory(host, sid, path).is_some()
++                    {
++                        video_victims.push((sid.clone(), path.clone()));
++                    }
++                }
+             }
+             for path in ws.tables.keys().chain(ws.html.keys()) {
+                 if can_evict_preview(ws, path) && !is_pinned(sid, path) {
+@@ -257,10 +286,15 @@ pub fn sweep_files(host: &mut dyn FilesHost, mode: FilesSweepMode) -> bool {
+         }
+     }
+
++    #[cfg(not(target_arch = "wasm32"))]
++    let no_video_victims = true;
++    #[cfg(target_arch = "wasm32")]
++    let no_video_victims = video_victims.is_empty();
+     if img_victims.is_empty()
+         && preview_victims.is_empty()
+         && hl_victims.is_empty()
+         && pdf_victims.is_empty()
++        && no_video_victims
+         && diagram_sessions.is_empty()
+         && doc_victims.is_empty()
+     {
+@@ -312,6 +346,14 @@ pub fn sweep_files(host: &mut dyn FilesHost, mode: FilesSweepMode) -> bool {
+                 dropped_pdfs.push(bytes);
+             }
+         }
++        #[cfg(target_arch = "wasm32")]
++        for (sid, path) in video_victims {
++            pane.reads.clear(&sid, &path);
++            pane.forget_video_auth(&sid, &path);
++            if let Some(ws) = pane.sessions.get_mut(&sid) {
++                ws.evict_video(&path);
++            }
++        }
+         pane.maybe_drop_image_cache();
+     }
+     // Revoke loopback HTTP preview tokens BEFORE offloading `dropped_pdfs` so the final
+@@ -357,6 +399,26 @@ pub fn hibernate_sessions(host: &mut dyn FilesHost, sids: &[&str]) -> bool {
+     } else {
+         Vec::new()
+     };
++    #[cfg(target_arch = "wasm32")]
++    let video_candidates: Vec<(String, String)> = if is_live {
++        let pane = host.files();
++        let mut out = Vec::new();
++        for &sid in sids {
++            let Some(ws) = pane.sessions.get(sid) else { continue };
++            for path in ws.videos.keys() {
++                if ws.is_evictable_owner(path)
++                    && !pane.video_loading(sid, path)
++                    && !pane.is_fullscreen_video_path(sid, path)
++                    && crate::data::read_directory(host, sid, path).is_some()
++                {
++                    out.push((sid.to_owned(), path.clone()));
++                }
++            }
++        }
++        out
++    } else {
++        Vec::new()
++    };
+
+     let mut closed_pdfs: Vec<(String, String)> = Vec::new();
+     let mut dropped_pdfs: Vec<std::sync::Arc<[u8]>> = Vec::new();
+@@ -370,6 +432,8 @@ pub fn hibernate_sessions(host: &mut dyn FilesHost, sids: &[&str]) -> bool {
+             let FilesPane {
+                 sessions,
+                 reads,
++                #[cfg(target_arch = "wasm32")]
++                auth_videos,
+                 shown_visible,
+                 mounted_image_pins,
+                 mounted_script_pins,
+@@ -392,6 +456,14 @@ pub fn hibernate_sessions(host: &mut dyn FilesHost, sids: &[&str]) -> bool {
+                     evicted_any = true;
+                 }
+             }
++            #[cfg(target_arch = "wasm32")]
++            for (sid, path) in video_candidates {
++                reads.clear(&sid, &path);
++                auth_videos.clear(&sid, &path);
++                if sessions.get_mut(&sid).is_some_and(|w| w.evict_video(&path)) {
++                    evicted_any = true;
++                }
++            }
+
+             for &(sid, has_dir) in &dir_flags {
+                 let Some(ws) = sessions.get_mut(sid) else {
+diff --git a/features/files/src/video.rs b/features/files/src/video.rs
+index 79df394..3f64d01 100644
+--- a/features/files/src/video.rs
++++ b/features/files/src/video.rs
+@@ -13,7 +13,6 @@
+ use std::cell::Cell;
+ use std::hash::{Hash, Hasher};
+
+-#[cfg(not(target_arch = "wasm32"))]
+ mod auth;
+ mod controls;
+ mod locate;
+@@ -24,7 +23,6 @@ pub use opencode_ui::video_overlay::{Effect, Event, Overlay, step};
+ pub use controls::{fullscreen_overlay, stage};
+ pub use locate::{is_open_web_video, remote_read_request, source};
+ pub use scrub::{PreviewSeek, Scrub};
+-#[cfg(not(target_arch = "wasm32"))]
+ pub(crate) use auth::AuthVideoDownloads;
+
+ use opencode_ui::video_overlay::speed;
+@@ -33,6 +31,18 @@ use crate::{FilesHost, FilesPane};
+
+ pub use opencode_kit::path::is_video;
+
++/// Audio types the Web Files preview recognizes, shared with inline reply media.
++pub fn is_audio(path: &str) -> bool {
++    opencode_kit::path::basename(path).rsplit_once('.').is_some_and(|(stem, extension)| {
++        !stem.is_empty() && opencode_kit::path::INLINE_AUDIO_EXTENSIONS.iter().any(|e| extension.eq_ignore_ascii_case(e))
++    })
++}
++
++/// Media previewed through [`FileVideo`]. Native keeps its existing video-only routing.
++pub fn is_file_media(path: &str) -> bool {
++    is_video(path) || (cfg!(target_arch = "wasm32") && is_audio(path))
++}
++
+ /// How often a playing clip's time and timeline move: Chromium's `timeupdate`.
+ const TICK: f64 = 0.25;
+ /// The timeline's track: 16 pt in from each side.
+@@ -112,16 +122,30 @@ pub struct FileVideo {
+     /// Keeps an authenticated remote download alive on disk until this player drops.
+     #[cfg(not(target_arch = "wasm32"))]
+     _temp_file: Option<opencode_kit::client::TempMediaFile>,
++    /// Approximate heap/blob bytes retained by this player on `wasm32` for cache-budget accounting.
++    #[cfg(target_arch = "wasm32")]
++    stream_bytes: usize,
+ }
+
+ impl FileVideo {
+     /// A clip at `source` (a path or a URL), paused at its first frame, as `preload="metadata"`.
+-    pub fn new(source: &str, waker: Option<rune::Waker>) -> FileVideo {
+-        let player = Player::new(source.into());
++    pub fn new(source: rune::MediaSource, audio: bool, waker: Option<rune::Waker>) -> FileVideo {
++        #[cfg(target_arch = "wasm32")]
++        let stream_bytes = match &source {
++            rune::MediaSource::Stream(stream) => stream.len() as usize,
++            rune::MediaSource::Url(url) => url.capacity(),
++            rune::MediaSource::File(path) => path.as_os_str().len(),
++        };
++        let player = if audio { Player::audio(source) } else { Player::new(source) };
+         player.set_muted(false);
+         if let Some(waker) = waker { player.set_waker(waker); }
+         player.preload();
+-        Self::from_player(player)
++        let mut clip = Self::from_player(player);
++        #[cfg(target_arch = "wasm32")]
++        {
++            clip.stream_bytes = stream_bytes;
++        }
++        clip
+     }
+
+     fn from_player(player: Player) -> FileVideo {
+@@ -136,13 +160,15 @@ impl FileVideo {
+             ticket_expires_at: None,
+             #[cfg(not(target_arch = "wasm32"))]
+             _temp_file: None,
++            #[cfg(target_arch = "wasm32")]
++            stream_bytes: 0,
+         }
+     }
+
+     /// A streamed clip authorized by a signed machine-file URL that goes stale after `expires_in`.
+     #[cfg(not(target_arch = "wasm32"))]
+     pub fn with_ticket(url: &str, expires_in: Option<std::time::Duration>, waker: Option<rune::Waker>) -> FileVideo {
+-        let mut clip = Self::new(url, waker);
++        let mut clip = Self::new(url.into(), false, waker);
+         clip.ticket_expires_at = expires_in.and_then(|d| rune::time::Instant::now().checked_add(d));
+         clip
+     }
+@@ -150,7 +176,7 @@ impl FileVideo {
+     #[cfg(not(target_arch = "wasm32"))]
+     pub fn with_temp(temp: opencode_kit::client::TempMediaFile, waker: Option<rune::Waker>) -> Option<FileVideo> {
+         let path = temp.path_str()?.to_owned();
+-        let mut clip = Self::new(&path, waker);
++        let mut clip = Self::new(path.into(), false, waker);
+         clip._temp_file = Some(temp);
+         Some(clip)
+     }
+@@ -165,7 +191,7 @@ impl FileVideo {
+         }
+         #[cfg(target_arch = "wasm32")]
+         {
+-            0
++            self.stream_bytes
+         }
+     }
+
+@@ -199,7 +225,7 @@ impl FileVideo {
+     }
+     pub fn scrub(&self) -> Scrub { self.scrub.get() }
+     /// Chromium's controls show (and so does Desktop's expand button).
+-    pub fn controls_shown(&self) -> bool { self.speed.get() == speed::State::Choosing || self.overlay.get().shown() || self.scrub.get() != Scrub::Idle }
++    pub fn controls_shown(&self) -> bool { self.player.is_audio() || self.speed.get() == speed::State::Choosing || self.overlay.get().shown() || self.scrub.get() != Scrub::Idle }
+
+     fn presentation(&self) -> Presentation {
+         let p = &self.player;
+@@ -353,6 +379,25 @@ impl FilesPane {
+     }
+ }
+
++/// Pauses players whose file was visible last poll but is no longer visible. Called only when
++/// the visible tab list changes; `(sid, path)` matching also covers session switches.
++#[cfg(target_arch = "wasm32")]
++pub(crate) fn pause_hidden(host: &dyn FilesHost, visible: &[(String, String)]) -> bool {
++    let pane = host.files();
++    let mut paused = false;
++    for (sid, path) in &pane.shown_visible {
++        if visible.iter().any(|(s, p)| s == sid && p == path) || pane.is_fullscreen_video_path(sid, path) {
++            continue;
++        }
++        let Some(v) = pane.sessions.get(sid).and_then(|ws| ws.videos.get(path)) else { continue };
++        if v.player.is_playing() {
++            v.player.pause();
++            paused = true;
++        }
++    }
++    paused
++}
++
+ fn fullscreen_session_active(host: &dyn FilesHost, fs_sid: &str) -> bool {
+     let Some(active) = host.active_session_id() else {
+         return false;
+@@ -547,10 +592,7 @@ fn video_ref<'a>(host: &'a dyn FilesHost, sid: &str, path: &str) -> Option<&'a F
+ /// Folds each open video's playback into its overlay, and moves a playing one's time on.
+ pub fn poll(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
+     let fs_changed = reconcile_fullscreen(host, tx);
+-    #[cfg(not(target_arch = "wasm32"))]
+     let loaded_changed = auth::drain(host, tx);
+-    #[cfg(target_arch = "wasm32")]
+-    let loaded_changed = false;
+     let reply = host.files().fullscreen_video.as_ref().and_then(FullscreenVideo::reply);
+     if reply.is_none() && host.files().sessions.values().all(|ws| ws.videos.is_empty()) {
+         if loaded_changed && !fs_changed { tx.animated(); }
+diff --git a/features/files/src/video/auth.rs b/features/files/src/video/auth.rs
+index 1a647ce..ee052ec 100644
+--- a/features/files/src/video/auth.rs
++++ b/features/files/src/video/auth.rs
+@@ -1,5 +1,6 @@
+-//! Authenticated remote video downloads: an `Authorization` header read into an owner-only
+-//! `TempMediaFile` (or a signed ticket stream), never an `auth_token` query parameter.
++//! Authenticated remote media loads: native uses an `Authorization` header read into an
++//! owner-only `TempMediaFile` (or a signed ticket stream); wasm uses `web_media_source`, whose
++//! `MediaSource` retains same-origin cookies or owns browser blob cleanup.
+
+ use rustc_hash::FxHashMap;
+
+@@ -8,16 +9,26 @@ use crate::FilesHost;
+
+ /// Mark a ticketed machine-file stream URL stale one minute before expiry so reloads near the
+ /// deadline fetch a working ticket (`packages/app/src/workspaces/files/model.tsx:239,254`, `opencode#68279`).
++#[cfg(not(target_arch = "wasm32"))]
+ const TICKET_REFRESH_MARGIN_MS: u64 = 60_000;
+
+ /// Resolved media source for an authenticated remote video: either a signed ticket stream URL
+ /// (for paired-machine files, `opencode#68279`) or an authenticated `TempMediaFile` download.
+ pub(crate) enum AuthVideoSource {
++    #[cfg(not(target_arch = "wasm32"))]
+     Stream { url: String, expires_in: Option<std::time::Duration> },
++    #[cfg(not(target_arch = "wasm32"))]
+     Temp(opencode_kit::client::TempMediaFile),
++    #[cfg(target_arch = "wasm32")]
++    Web(rune::MediaSource),
+ }
+
+-type AuthVideoDone = (String, String, u64, String, Result<AuthVideoSource, String>);
++#[cfg(not(target_arch = "wasm32"))]
++type AuthVideoError = String;
++#[cfg(target_arch = "wasm32")]
++type AuthVideoError = opencode_ui::WebMediaError;
++
++type AuthVideoDone = (String, String, u64, String, Result<AuthVideoSource, AuthVideoError>);
+
+ /// Lifecycle of one authenticated remote video download.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -78,9 +89,11 @@ impl AuthVideoDownloads {
+         let server_base = server.base.clone();
+         let (req, ext) = remote_read_request(directory, path);
+         let (sid_owned, path_owned) = (sid.to_owned(), path.to_owned());
++        #[cfg(not(target_arch = "wasm32"))]
+         let is_machine = crate::data::is_machine_file(path);
+         let tx = self.tx.clone();
+-        if std::thread::Builder::new()
++        #[cfg(not(target_arch = "wasm32"))]
++        let spawned = std::thread::Builder::new()
+             .name("opencode-auth-video".into())
+             .spawn(move || {
+                 let guard = AuthVideoGuard {
+@@ -110,8 +123,26 @@ impl AuthVideoDownloads {
+                 };
+                 guard.finish(res);
+             })
+-            .is_err()
+-        {
++            .map(|_| ());
++        #[cfg(target_arch = "wasm32")]
++        let spawned = {
++            let _ = ext;
++            opencode_kit::async_task::spawn_async("file-web-media", async move {
++                let guard = AuthVideoGuard {
++                    tx,
++                    waker,
++                    sid: sid_owned,
++                    path: path_owned,
++                    attempt,
++                    server_base,
++                    done: false,
++                };
++                let res = opencode_ui::web_media_source(&srv, &req).await.map(AuthVideoSource::Web);
++                guard.finish(res);
++            })
++            .map(|_| ())
++        };
++        if spawned.is_err() {
+             self.step(sid, path, AuthVideoEvent::SpawnFailed { attempt });
+             return false;
+         }
+@@ -133,16 +164,27 @@ impl AuthVideoDownloads {
+     fn land(&mut self, sid: &str, path: &str, attempt: u64, ok: bool) -> AuthVideoEffect { self.step(sid, path, AuthVideoEvent::Landed { attempt, ok }) }
+ }
+
+-/// Installs every download that landed, or falls back to a plain read when it failed; returns
+-/// whether any open video or document changed.
++/// Installs every download that landed, or handles failure (native falls back to a plain read;
++/// wasm32 surfaces the media error directly without a duplicate `/api/fs/read` round-trip);
++/// returns whether any open video or document changed.
+ pub(super) fn drain(host: &mut dyn FilesHost, tx: &mut rune::Tx) -> bool {
+     let mut loaded_changed = false;
+     while let Some((sid, path, attempt, server_base, res)) = host.files().auth_videos.take() {
+         let waker = host.files().waker.clone();
+-        let clip = res.ok().and_then(|src| match src {
+-            AuthVideoSource::Stream { url, expires_in } => Some(FileVideo::with_ticket(&url, expires_in, waker)),
+-            AuthVideoSource::Temp(temp) => FileVideo::with_temp(temp, waker),
+-        });
++        let (clip, err) = match res {
++            Ok(src) => (
++                match src {
++                    #[cfg(not(target_arch = "wasm32"))]
++                    AuthVideoSource::Stream { url, expires_in } => Some(FileVideo::with_ticket(&url, expires_in, waker)),
++                    #[cfg(not(target_arch = "wasm32"))]
++                    AuthVideoSource::Temp(temp) => FileVideo::with_temp(temp, waker),
++                    #[cfg(target_arch = "wasm32")]
++                    AuthVideoSource::Web(source) => Some(FileVideo::new(source, super::is_audio(&path), waker)),
++                },
++                None,
++            ),
++            Err(err) => (None, Some(err)),
++        };
+         let effect = host.files_mut().auth_videos.land(&sid, &path, attempt, clip.is_some());
+         if !host.files().sessions.contains_key(&sid) {
+             continue;
+@@ -150,12 +192,16 @@ pub(super) fn drain(host: &mut dyn FilesHost, tx: &mut rune::Tx) -> bool {
+         let wrap = host.files().wrap;
+         match effect {
+             AuthVideoEffect::Install => {
++                let dseq = host.files_mut().next_doc_seq();
+                 if let Some(clip) = clip
+                     && let Some(ws) = host.files_mut().sessions.get_mut(&sid)
+                 {
+                     let mut doc = wrap.doc(&path, "");
+                     doc.set_binary(0);
++                    ws.evicted_docs.remove(&path);
++                    ws.too_large.remove(&path);
+                     ws.docs.insert(path.clone(), doc);
++                    ws.doc_last_used.insert(path.clone(), dseq);
+                     ws.docs_rev = ws.docs_rev.wrapping_add(1);
+                     // A ticket or download finishes here instead of in poll::land_read.
+                     let link = ws.link_opens.remove(&path);
+@@ -168,13 +214,84 @@ pub(super) fn drain(host: &mut dyn FilesHost, tx: &mut rune::Tx) -> bool {
+             }
+             AuthVideoEffect::FallbackRead => {
+                 let same_server = crate::watch::matches_live_server(host, &server_base);
+-                if same_server
+-                    && let Some(ws) = host.files_mut().sessions.get_mut(&sid)
++                #[cfg(not(target_arch = "wasm32"))]
+                 {
+-                    ws.docs.insert(path.clone(), wrap.doc(&path, ""));
++                    let _ = err;
++                    if same_server
++                        && let Some(ws) = host.files_mut().sessions.get_mut(&sid)
++                    {
++                        ws.docs.insert(path.clone(), wrap.doc(&path, ""));
++                    }
++                    if host.checked_out_active_session_id() == Some(sid.as_str()) && same_server {
++                        crate::ops::read_file(host, &sid, &path, true);
++                    } else {
++                        host.files_mut().reads.outdate(&sid, &path);
++                    }
+                 }
+-                if host.checked_out_active_session_id() == Some(sid.as_str()) && same_server {
+-                    crate::ops::read_file(host, &sid, &path, true);
++                #[cfg(target_arch = "wasm32")]
++                if same_server {
++                    let mut doc = wrap.doc(&path, "");
++                    let mut is_too_large = false;
++                    match err {
++                        Some(opencode_ui::WebMediaError::NotFound) => doc.set_missing(),
++                        Some(opencode_ui::WebMediaError::TooLarge { limit, length }) => {
++                            is_too_large = true;
++                            let what = opencode_i18n::t!(
++                                "rune.file.readFailed",
++                                path = opencode_kit::path::basename(&path)
++                            )
++                            .to_owned();
++                            let words = opencode_i18n::t!(
++                                "rune.scale.tooLarge",
++                                size = opencode_i18n::bytes(length.unwrap_or(limit))
++                            )
++                            .to_owned();
++                            doc.set_failed(what, words);
++                        }
++                        Some(opencode_ui::WebMediaError::Unsupported(words)) => {
++                            let what = if super::is_audio(&path) {
++                                opencode_i18n::t!(
++                                    "ui.fileMedia.state.unavailable",
++                                    kind = opencode_i18n::t!("model.details.input.audio")
++                                )
++                                .to_owned()
++                            } else {
++                                opencode_i18n::t!("rune.files.video.unsupported").to_owned()
++                            };
++                            doc.set_failed(what, words);
++                        }
++                        Some(opencode_ui::WebMediaError::Wire(wire)) => {
++                            let what = opencode_i18n::t!(
++                                "rune.file.readFailed",
++                                path = opencode_kit::path::basename(&path)
++                            )
++                            .to_owned();
++                            let words = host.format_wire_error(&what, &wire);
++                            doc.set_failed(what, words);
++                        }
++                        None => {
++                            let what = opencode_i18n::t!(
++                                "rune.file.readFailed",
++                                path = opencode_kit::path::basename(&path)
++                            )
++                            .to_owned();
++                            doc.set_failed(what, opencode_i18n::t!("rune.files.video.unsupportedHint").to_owned());
++                        }
++                    }
++                    let dseq = host.files_mut().next_doc_seq();
++                    if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
++                        ws.evicted_docs.remove(&path);
++                        ws.videos.remove(&path);
++                        ws.link_opens.remove(&path);
++                        if is_too_large {
++                            ws.too_large.insert(path.clone());
++                        } else {
++                            ws.too_large.remove(&path);
++                        }
++                        ws.docs.insert(path.clone(), doc);
++                        ws.doc_last_used.insert(path.clone(), dseq);
++                        ws.docs_rev = ws.docs_rev.wrapping_add(1);
++                    }
+                 } else {
+                     host.files_mut().reads.outdate(&sid, &path);
+                 }
+@@ -199,7 +316,7 @@ struct AuthVideoGuard {
+ }
+
+ impl AuthVideoGuard {
+-    fn deliver(&mut self, res: Result<AuthVideoSource, String>) {
++    fn deliver(&mut self, res: Result<AuthVideoSource, AuthVideoError>) {
+         self.done = true;
+         let sid = std::mem::take(&mut self.sid);
+         let path = std::mem::take(&mut self.path);
+@@ -211,7 +328,7 @@ impl AuthVideoGuard {
+         }
+     }
+
+-    fn finish(mut self, res: Result<AuthVideoSource, String>) {
++    fn finish(mut self, res: Result<AuthVideoSource, AuthVideoError>) {
+         self.deliver(res);
+     }
+ }
+@@ -219,7 +336,13 @@ impl AuthVideoGuard {
+ impl Drop for AuthVideoGuard {
+     fn drop(&mut self) {
+         if !self.done {
+-            self.deliver(Err("Video download interrupted".into()));
++            #[cfg(not(target_arch = "wasm32"))]
++            let err = "Media download interrupted".into();
++            #[cfg(target_arch = "wasm32")]
++            let err = opencode_ui::WebMediaError::Wire(opencode_kit::wire_error::WireError::from(
++                "Media download interrupted",
++            ));
++            self.deliver(Err(err));
+         }
+     }
+ }
+diff --git a/features/files/src/video/controls.rs b/features/files/src/video/controls.rs
+index bc827b9..a2a3bdc 100644
+--- a/features/files/src/video/controls.rs
++++ b/features/files/src/video/controls.rs
+@@ -30,10 +30,12 @@ const TIME: TextStyle = TextStyle::new(14.0, 400.0)
+     .family(Family::Named("Roboto-Regular, Roboto, Arial"))
+     .lh(48.0);
+
+-/// Fallback stage when the native player cannot decode `path` (for example WebM/Ogg on macOS
+-/// AVFoundation, missing HEVC codec on Windows, or platforms without a native video backend).
+-fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &str) -> El {
+-    let can_browser = !crate::data::is_outside(path)
++/// Fallback stage when the player cannot decode `path` (for example WebM/Ogg on macOS
++/// AVFoundation, missing HEVC codec on Windows, unsupported browser audio/video codecs, or
++/// platforms without a native video backend).
++fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &str, audio: bool) -> El {
++    let can_browser = !audio
++        && !crate::data::is_outside(path)
+         && super::is_open_web_video(path)
+         && s.can_preview_in_browser(session_id);
+     let primary = can_browser.then(|| {
+@@ -46,6 +48,15 @@ fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path:
+                 h.open_workspace_preview(&sid, &at, tx);
+             })
+     });
++    let title = if audio {
++        opencode_i18n::t!(
++            "ui.fileMedia.state.unavailable",
++            kind = opencode_i18n::t!("model.details.input.audio")
++        )
++        .to_owned()
++    } else {
++        opencode_i18n::t!("rune.files.video.unsupported").to_owned()
++    };
+     crate::pdf::unavailable_media_stage(
+         s,
+         p,
+@@ -53,7 +64,7 @@ fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path:
+         "artifact-stage",
+         "artifact-video-unsupported",
+         "artifact-video-reveal",
+-        opencode_i18n::t!("rune.files.video.unsupported"),
++        title,
+         opencode_i18n::t!("rune.files.video.unsupportedHint"),
+         primary,
+     )
+@@ -62,6 +73,9 @@ fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path:
+ #[inline(never)]
+ fn stage_box_size(s: &dyn FilesHost, v: &FileVideo) -> (f32, f32) {
+     let [w, h] = s.files().stage_size.get();
++    if v.player.is_audio() {
++        return ((w - 48.0).max(0.0), SCRIM);
++    }
+     let (nw, nh) = v.player.natural_size().unwrap_or((16, 9));
+     // `w-full` in the `p-6` frame, its height from the clip's shape, at most the frame's
+     // (`max-height: 100%` with `object-fit: contain`).
+@@ -84,8 +98,12 @@ fn fullscreen_placeholder_stage(p: &Pal, box_w: f32, box_h: f32) -> El {
+
+ #[inline(never)]
+ fn stage_picture_face(v: &FileVideo, box_w: f32, box_h: f32, controls: Option<El>) -> El {
+-    el().key("artifact-media").w(box_w).h(box_h).radius(4.0).clip_rounded(4.0).fill(Color::BLACK)
+-        .video(&v.player, SurfaceFit::Fit).children(controls)
++    let face = el().key("artifact-media").w(box_w).h(box_h).radius(4.0).clip_rounded(4.0).fill(Color::BLACK);
++    if v.player.is_audio() {
++        face.children(controls)
++    } else {
++        face.video(&v.player, SurfaceFit::Fit).children(controls)
++    }
+ }
+
+ #[inline(never)]
+@@ -104,7 +122,7 @@ fn stage_shell(p: &Pal, box_w: f32, box_h: f32, picture: El, expand: El, loading
+ /// The stage for `v`, filling the panel under the toolbar.
+ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &str, v: &FileVideo) -> El {
+     if v.failed() {
+-        return failed_stage(s, p, session_id, path);
++        return failed_stage(s, p, session_id, path, v.player.is_audio());
+     }
+     let (box_w, box_h) = stage_box_size(s, v);
+     if is_fullscreen_video(s, session_id, path) {
+@@ -115,7 +133,7 @@ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &st
+     let controls_el = (!loading).then(|| controls::<H>(session_id, path, v, box_w, box_h, shown, false));
+     let picture = stage_picture_face(v, box_w, box_h, controls_el)
+         .on_press(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx));
+-    let expand_shown = !loading && shown && v.speed.get() == speed::State::Transport;
++    let expand_shown = !v.player.is_audio() && !loading && shown && v.speed.get() == speed::State::Transport;
+     let mut expand = expand_button::<H>(session_id, path, expand_shown).absolute(box_w - 96.0, box_h - 72.0);
+     if !expand_shown {
+         expand = expand.inert();
+@@ -238,7 +256,7 @@ fn controls<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32
+     };
+     // In the side panel, Desktop's expand button lies over this slot; in full screen, the
+     // exit-fullscreen button sits directly in the bar so it fades and scales with the controls.
+-    let fullscreen_slot = if fullscreen { exit_fullscreen_button::<H>() } else { el().w(BUTTON).h(BUTTON) };
++    let fullscreen_slot = if fullscreen { exit_fullscreen_button::<H>() } else if v.player.is_audio() { el() } else { el().w(BUTTON).h(BUTTON) };
+     let mode = v.speed.get();
+     let (owner, key) = (sid.to_owned(), path.to_owned());
+     let speed = speed::control(mode, player.rate(), move |s: &mut H, event, tx| {
+@@ -333,7 +351,7 @@ fn timeline_shell(track: f32, played: f32, scrubbing: bool) -> El {
+         .pin(Some(0.0), None, Some(0.0), Some(0.0))
+         .h(TIMELINE)
+         .role("slider")
+-        .label("Video time scrubber")
++        .label("Media time scrubber")
+         .child(
+             el().absolute(TRACK_INSET, 0.0)
+                 .w(track)
+diff --git a/features/files/src/watch.rs b/features/files/src/watch.rs
+index 41c7cdb..6c93592 100644
+--- a/features/files/src/watch.rs
++++ b/features/files/src/watch.rs
+@@ -625,7 +625,7 @@ pub fn reload(host: &mut dyn FilesHost, sid: &str, path: &str) {
+         return;
+     }
+     super::trace::changed(sid, path);
+-    if super::video::is_video(path) {
++    if super::video::is_file_media(path) {
+         let pane = host.files_mut();
+         pane.reads.clear(sid, path);
+         pane.forget_video_auth(sid, path);

@@ -196,6 +196,8 @@ in
         "@slkiser/opencode-quota@file:${pkgs.opencode-quota}"
       ];
       update = "disable";
+      # Rune 的 /media 面板需要会话文件索引；上游正式版默认关闭。
+      experimental.session_asset = true;
       default_agent = "orchestrator";
       # 2026-11-06：buffer 15%→25%，压缩更早触发、单次摘要负载更小（A733 会话
       # 曾因全量摘要过重出现孤儿压缩任务锁死 busy）。

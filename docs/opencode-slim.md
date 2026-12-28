@@ -34,6 +34,28 @@ HTTP 400 或流中断）的同模型 native continuation 重试：同一 provide
 非回环 HTTP 页面不是浏览器的 secure context；需要 WebGPU、剪贴板等 secure-context
 能力时请用 HTTPS 或本机回环入口。
 
+### Web 音视频播放
+
+Rune Web 默认打开「设置 → 实验 → 时间线中的媒体」，已手动关闭的浏览器仍沿用原选择。
+回复里用行内代码标出工作区文件（如 `out/tone.wav`）即可点击播放，也可以直接打开文件
+预览，或用 `/media` 浏览当前会话。Home Manager 通过 `experimental.session_asset` 开启
+服务端索引。具体编码能否解码取决于浏览器；显式鉴权的媒体沿用 Web 客户端每个文件
+64 MiB 的读取上限，不把密码放进播放地址。
+
+`/media` 可以播放工作区内的文件和服务端已存为 blob 的附件。只有消息内嵌数据、
+没有文件路径或 `blobID` 的附件可被索引，但无法在面板中播放；这份配置没有改变
+`experimental.media_blob` 存储策略。
+
+`overlays/pkgs/opencode-v2/rune-web.nix` 复用桌面端的 Cargo 依赖（通过 `buildPackages` 支持
+`x86_64-linux` 与 `aarch64-linux`），以 `--fuzz=0` 打补丁、`--remap-path-prefix` 清洗构建路径、
+经单轮 `wasm-opt -Oz` 压缩主模块并按 `PSBC_PACKS` 校验内置插件 FNV-1a 哈希；字体、字典、
+终端等未修改资源来自同版本官方发行包。若低功耗 ARM 主机需临时跳过本地 WASM 编译，可通过
+`customWeb = false` 回退到官方静态资源。升级时核对 `packages/desktop/Cargo.lock` 的
+`wasm-bindgen` 版本和 [上游 PR #76271](https://github.com/anomalyco/opencode/pull/76271)
+的合入情况，避免重复应用 `web-reply.patch`。
+
+### 额度查询
+
 OpenCode Web/Desktop 没有插件侧栏接口，额度通过 `@slkiser/opencode-quota`
 （overlay `overlays/pkgs/opencode-quota`，6.7.0）的 `/quota`、`/quota_usage`、
 `/quota_status` 斜杠命令在聊天中输出报告，不触发模型回复；TUI 另有侧栏/状态栏。

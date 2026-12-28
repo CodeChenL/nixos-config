@@ -1,0 +1,466 @@
+Backport anomalyco/opencode#76271 (9b6a426448d20a7d53f14343e424a4822d0250e6)
+to 2.6.7. Resolve browser paths through the server and defer authenticated
+reads until the click. Unlike the original, keep the workspace boundary,
+honour the response MIME type (including application/ogg), preserve specific
+load failure messages, and let Rune own and release each media Blob.
+
+diff --git a/apps/desktop/src/surfaces/files/reply.rs b/apps/desktop/src/surfaces/files/reply.rs
+index 00dc90c..3ae9455 100644
+--- a/apps/desktop/src/surfaces/files/reply.rs
++++ b/apps/desktop/src/surfaces/files/reply.rs
+@@ -193,9 +193,9 @@ fn is_playable_media(path: &str, allow_audio: bool) -> bool {
+ /// The path a Play control shows for `href`, and how to check its file is there, both decided
+ /// from the text alone.
+ fn media_preview(app: &App, session: Option<&str>, href: &str, allow_audio: bool) -> Option<(String, MediaProbe)> {
+-    if !cfg!(any(target_os = "macos", target_os = "windows")) { return None; }
++    if !cfg!(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")) { return None; }
+     let resolved = target(app, session, href, TargetMode::Display)?;
+-    let remote = is_remote_session(app, session);
++    let remote = cfg!(target_arch = "wasm32") || is_remote_session(app, session);
+     match resolved.link {
+         // A machine's file streams through the server as a remote session's does.
+         Link::Inside { path, .. } | Link::Machine { path, .. } if is_playable_media(&path, allow_audio) => {
+@@ -380,20 +380,22 @@ enum DownloadedReplyMedia {
+     Temp(opencode_kit::client::TempMediaFile),
+ }
+
++#[cfg(target_arch = "wasm32")]
++type AuthMediaCandidate = String;
++
+ enum MediaResolution {
+     Ready(String),
+-    #[cfg(not(target_arch = "wasm32"))]
+     AuthDownload(AuthMediaCandidate),
+ }
+
+ fn try_load_media(app: &App, session: Option<&str>, href: &str, allow_audio: bool) -> Result<MediaResolution, LoadMediaError> {
+-    if !cfg!(any(target_os = "macos", target_os = "windows")) {
++    if !cfg!(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")) {
+         return Err(LoadMediaError::Other(t!("rune.files.link.outside").to_owned()));
+     }
+     let Some(resolved) = target(app, session, href, TargetMode::MediaClick) else {
+         return Err(LoadMediaError::Other(t!("rune.files.link.outside").to_owned()));
+     };
+-    let remote = is_remote_session(app, session);
++    let remote = cfg!(target_arch = "wasm32") || is_remote_session(app, session);
+     match resolved.link {
+         Link::Inside { path, .. } | Link::Machine { path, .. } if is_playable_media(&path, allow_audio) => {
+             let is_machine = crate::files::data::is_machine_file(&path);
+@@ -413,7 +415,8 @@ fn try_load_media(app: &App, session: Option<&str>, href: &str, allow_audio: boo
+                         }
+                         #[cfg(target_arch = "wasm32")]
+                         {
+-                            Err(LoadMediaError::NotFound(t!("rune.files.link.notFound").to_owned()))
++                            let (req, _) = video::remote_read_request(&resolved.dir, &path);
++                            Ok(MediaResolution::AuthDownload(req))
+                         }
+                     }
+                     srv => video::source(srv, &resolved.dir, &path)
+@@ -448,6 +451,48 @@ fn try_load_media(app: &App, session: Option<&str>, href: &str, allow_audio: boo
+     }
+ }
+
++/// Browser fetches run in a Rune task, not in the input handler. Use the
++/// original href when completing a slot even if a folder hint won the lookup.
++#[cfg(target_arch = "wasm32")]
++fn spawn_auth_media_load(
++    app: &App,
++    kind: session_view::media::ClipKind,
++    key: session_view::media::ClipKey,
++    token: u64,
++    href: String,
++    candidates: Vec<AuthMediaCandidate>,
++    fallback_err: Option<String>,
++) {
++    app.job_async(move |server| async move {
++        let mut source = None;
++        let mut specific_err: Option<String> = None;
++        for req in candidates {
++            match opencode_ui::web_media_source(&server, &req).await {
++                Ok(media) => {
++                    source = Some(media);
++                    break;
++                }
++                Err(err) if !err.is_not_found() && specific_err.is_none() => {
++                    specific_err = Some(err.display_message());
++                }
++                Err(_) => {}
++            }
++        }
++        Box::new(move |app: &mut App, tx: &mut Tx| {
++            let failed = source.is_none();
++            if app.composer_ext.attach.store.finish_reply_media_load(kind, &key, token, href, source) {
++                if failed {
++                    let detail = specific_err
++                        .or(fallback_err)
++                        .unwrap_or_else(|| t!("rune.files.link.notFound").to_owned());
++                    crate::status_toast::fail(app, t!("rune.openIn.failed"), detail);
++                }
++                tx.instant();
++            }
++        }) as crate::jobs::Apply
++    });
++}
++
+ #[cfg(not(target_arch = "wasm32"))]
+ fn spawn_auth_media_load(
+     app: &App,
+@@ -482,7 +527,7 @@ fn spawn_auth_media_load(
+         Box::new(move |app: &mut App, tx: &mut Tx| {
+             match outcome {
+                 Some(DownloadedReplyMedia::Stream(url)) => {
+-                    if app.composer_ext.attach.store.finish_reply_media_load(kind, &key, token, href, Some(url)) {
++                    if app.composer_ext.attach.store.finish_reply_media_load(kind, &key, token, href, Some(url.into())) {
+                         tx.instant();
+                     }
+                 }
+@@ -492,7 +537,7 @@ fn spawn_auth_media_load(
+                         .composer_ext
+                         .attach
+                         .store
+-                        .finish_reply_media_load(kind, &key, token, href, path.clone());
++                        .finish_reply_media_load(kind, &key, token, href, path.clone().map(Into::into));
+                     if applied && path.is_some() {
+                         let _ = keep_reply_temp_media(temp);
+                         tx.instant();
+@@ -518,12 +563,11 @@ pub(crate) fn load_video(
+     token: u64,
+     href: &str,
+ ) -> session_view::media::ReplyMediaLoad {
+-    if !cfg!(any(target_os = "macos", target_os = "windows")) {
++    if !cfg!(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")) {
+         return session_view::media::ReplyMediaLoad::Failed;
+     }
+     match try_load_media(app, Some(&key.0), href, false) {
+         Ok(MediaResolution::Ready(src)) => session_view::media::ReplyMediaLoad::Ready(src),
+-        #[cfg(not(target_arch = "wasm32"))]
+         Ok(MediaResolution::AuthDownload(cand)) => {
+             spawn_auth_media_load(
+                 app,
+@@ -556,18 +600,16 @@ pub(crate) fn load_media(
+     folder: Option<&str>,
+     lookup: bool,
+ ) -> session_view::media::ReplyMediaLoad {
+-    if !cfg!(any(target_os = "macos", target_os = "windows")) {
++    if !cfg!(any(target_os = "macos", target_os = "windows", target_arch = "wasm32")) {
+         return session_view::media::ReplyMediaLoad::Failed;
+     }
+     let sid = resolve_session(app, Some(&key.0)).map(str::to_owned);
+     let dir = sid.as_deref().map(|id| super::app_link_directory(app, id));
+     let mut best_err: Option<LoadMediaError> = None;
+-    #[cfg(not(target_arch = "wasm32"))]
+     let mut auth_candidates: Vec<AuthMediaCandidate> = Vec::new();
+     for cand in session_view::media::parse::candidate_paths(dir.as_deref(), path, folder, lookup) {
+         match try_load_media(app, sid.as_deref(), &cand, true) {
+             Ok(MediaResolution::Ready(src)) => return session_view::media::ReplyMediaLoad::Ready(src),
+-            #[cfg(not(target_arch = "wasm32"))]
+             Ok(MediaResolution::AuthDownload(dl)) => auth_candidates.push(dl),
+             Err(err) => {
+                 // Keep the first specific policy/path refusal instead of letting later fallback
+@@ -578,7 +620,6 @@ pub(crate) fn load_media(
+             }
+         }
+     }
+-    #[cfg(not(target_arch = "wasm32"))]
+     if !auth_candidates.is_empty() {
+         spawn_auth_media_load(
+             app,
+diff --git a/crates/opencode-kit/src/client/media.rs b/crates/opencode-kit/src/client/media.rs
+index f8a2cf0..f0920c6 100644
+--- a/crates/opencode-kit/src/client/media.rs
++++ b/crates/opencode-kit/src/client/media.rs
+@@ -51,12 +51,22 @@ impl Server {
+     /// Authenticated media bytes from `path` (up to [`MAX_MEDIA_BYTES`]), sending credentials
+     /// strictly via the `Authorization` HTTP header (never query parameters) with zero redirects.
+     pub async fn get_media_bytes(&self, path: &str) -> Result<Vec<u8>, WireError> {
++        self.media_response(path).await?.bytes("GET", path)
++    }
++
++    /// The browser also needs the server's MIME type for extensionless blob routes.
++    #[cfg(target_arch = "wasm32")]
++    pub async fn web_media_data(&self, path: &str) -> Result<(String, Vec<u8>), WireError> {
++        let response = self.media_response(path).await?;
++        Ok((response.content_type.clone(), response.bytes("GET", path)?))
++    }
++
++    async fn media_response(&self, path: &str) -> Result<super::http::Answer, WireError> {
+         #[cfg(not(target_arch = "wasm32"))]
+         let timeout = Duration::from_secs(300);
+         #[cfg(target_arch = "wasm32")]
+         let timeout = Duration::from_secs(60);
+-        self.exchange_with_limit("GET", path, None, Some(timeout), &[], MAX_MEDIA_BYTES).await?
+-            .bytes("GET", path)
++        self.exchange_with_limit("GET", path, None, Some(timeout), &[], MAX_MEDIA_BYTES).await
+     }
+ }
+
+diff --git a/crates/opencode-ui/src/lib.rs b/crates/opencode-ui/src/lib.rs
+index fbdaf25..95a788b 100644
+--- a/crates/opencode-ui/src/lib.rs
++++ b/crates/opencode-ui/src/lib.rs
+@@ -45,6 +45,98 @@ pub mod video_overlay;
+ pub mod virtual_key;
+ pub mod widgets;
+
++/// Failure details for browser authenticated media loads (`web_media_source`).
++#[cfg(target_arch = "wasm32")]
++#[derive(Clone, Debug)]
++pub enum WebMediaError {
++    NotFound,
++    TooLarge { limit: u64, length: Option<u64> },
++    Unsupported(String),
++    Wire(opencode_kit::wire_error::WireError),
++}
++
++#[cfg(target_arch = "wasm32")]
++impl WebMediaError {
++    pub fn is_not_found(&self) -> bool {
++        matches!(self, Self::NotFound)
++    }
++
++    pub fn display_message(&self) -> String {
++        match self {
++            Self::NotFound => opencode_i18n::t!("rune.files.link.notFound").to_owned(),
++            Self::TooLarge { limit, length } => opencode_i18n::t!(
++                "rune.scale.tooLarge",
++                size = opencode_i18n::bytes(length.unwrap_or(*limit))
++            )
++            .to_owned(),
++            Self::Unsupported(msg) => msg.clone(),
++            Self::Wire(wire) => wire
++                .message()
++                .map(str::to_owned)
++                .unwrap_or_else(|| opencode_kit::plain_error::plain_error(&wire.kind.to_string())),
++        }
++    }
++}
++
++/// An HTML media element cannot attach a server's Authorization header.
++/// Keep cookie-backed streams seekable; for explicit auth use the same
++/// bounded, non-redirecting read as file downloads. Rune owns the object URL.
++#[cfg(target_arch = "wasm32")]
++pub async fn web_media_source(
++    server: &opencode_kit::client::Server,
++    path: &str,
++) -> Result<rune::MediaSource, WebMediaError> {
++    if let Some(url) = server.stream_url(path) {
++        return Ok(rune::MediaSource::Url(url));
++    }
++    let (content_type, bytes) = server.web_media_data(path).await.map_err(|err| {
++        if err.status() == Some(404) {
++            WebMediaError::NotFound
++        } else if let opencode_kit::wire_error::WireKind::TooLarge { limit, length } = err.kind {
++            WebMediaError::TooLarge { limit, length }
++        } else {
++            WebMediaError::Wire(err)
++        }
++    })?;
++    let mime = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
++    let mut ext = path.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("")
++        .rsplit_once('.').map_or(String::new(), |(_, e)| e.to_ascii_lowercase());
++    let mime = if mime.starts_with("audio/") || mime.starts_with("video/") {
++        mime.as_str()
++    } else if mime == "application/ogg" {
++        if ext == "ogv" {
++            "video/ogg"
++        } else {
++            if ext.is_empty() {
++                ext = "ogg".to_owned();
++            }
++            "audio/ogg"
++        }
++    } else {
++        match ext.as_str() {
++            "wav" => "audio/wav",
++            "mp3" => "audio/mpeg",
++            "m4a" => "audio/mp4",
++            "flac" => "audio/flac",
++            "aac" => "audio/aac",
++            "ogg" | "opus" => "audio/ogg",
++            "aiff" => "audio/aiff",
++            "weba" => "audio/webm",
++            "mp4" | "m4v" => "video/mp4",
++            "webm" => "video/webm",
++            "mov" => "video/quicktime",
++            "ogv" => "video/ogg",
++            "mkv" => "video/x-matroska",
++            _ => {
++                return Err(WebMediaError::Unsupported(
++                    opencode_i18n::t!("rune.files.video.unsupportedHint").to_owned(),
++                ));
++            }
++        }
++    };
++    Ok(rune::MediaStream::from_bytes(bytes.into(), mime, ext).into())
++}
++
+ /// Sends a large old buffer to a serial background drop queue (`rune::task::queue`), borrowing
+ /// a shared task-pool worker only while freeing so the UI thread neither frees proportional-size
+ /// state nor calls `CreateThread` during a swap, holding zero idle OS threads at rest, and
+diff --git a/crates/session-view/src/images/markdown.rs b/crates/session-view/src/images/markdown.rs
+index 4d012e2..19d07ad 100644
+--- a/crates/session-view/src/images/markdown.rs
++++ b/crates/session-view/src/images/markdown.rs
+@@ -423,7 +423,21 @@ impl MdStore {
+     }
+
+     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] #[inline] pub(crate) fn accepts_image(&self, d: Option<&str>, s: &str) -> bool { self.accepts_image_impl(d, s) }
+-    fn accepts_image_impl(&self, d: Option<&str>, s: &str) -> bool { image_source(d, s).is_some() }
++    fn accepts_image_impl(&self, d: Option<&str>, s: &str) -> bool {
++        // Inline-code galleries are on by default in the browser. A mention
++        // alone must not start a read from another location (empty `directory`
++        // for paired-machine/artifact routes stays fail-closed here; regular
++        // Markdown `![...]` images resolve directly via `read_image`). Check
++        // the same decoded source `read_image` will use, not raw Markdown.
++        match image_source(d, s) {
++            Some(SourceCow::File { directory, path }) if cfg!(target_arch = "wasm32") => {
++                d.is_some_and(|root| opencode_kit::path::contains(root, &directory))
++                    && !directory.split(['/', '\\']).chain(path.split(['/', '\\'])).any(|p| p == "..")
++            }
++            Some(_) => true,
++            None => false,
++        }
++    }
+     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] #[inline] pub(crate) fn read_image(&self, directory: Option<&str>, src: &str) -> Result<Option<Image>, String> { self.read_image_impl(directory, src) }
+     fn read_image_impl(&self, directory: Option<&str>, src: &str) -> Result<Option<Image>, String> {
+         let Some(source) = image_source(directory, src) else { return Ok(None) };
+diff --git a/crates/session-view/src/media/audio.rs b/crates/session-view/src/media/audio.rs
+index 29b4b45..6f6e153 100644
+--- a/crates/session-view/src/media/audio.rs
++++ b/crates/session-view/src/media/audio.rs
+@@ -72,7 +72,7 @@ impl AudioClips {
+         self.slots.pause_prefix(session, key_prefix, |c| &c.player);
+     }
+
+-    pub(crate) fn finish_loading(&self, key: &super::ClipKey, token: u64, href: String, source: Option<String>) -> bool {
++    pub(crate) fn finish_loading(&self, key: &super::ClipKey, token: u64, href: String, source: Option<rune::MediaSource>) -> bool {
+         self.slots.finish_loading(key, token, href, source)
+     }
+
+@@ -199,7 +199,7 @@ mod ops {
+             <S as TimelineHost>::load_reply_media(self, ClipKind::Audio, key, token, path, folder, lookup, tx)
+         }
+         fn finish_loading(&mut self, key: &ClipKey, token: u64, path: String, source: Option<String>) {
+-            <S as TimelineHost>::media_store_mut(self).audio.slots.finish_loading(key, token, path, source);
++            <S as TimelineHost>::media_store_mut(self).audio.slots.finish_loading(key, token, path, source.map(Into::into));
+         }
+     }
+ }
+diff --git a/crates/session-view/src/media/gallery.rs b/crates/session-view/src/media/gallery.rs
+index 9ec4a92..b9c50d0 100644
+--- a/crates/session-view/src/media/gallery.rs
++++ b/crates/session-view/src/media/gallery.rs
+@@ -45,6 +45,10 @@ pub(crate) fn resolve_media_image(
+ ) -> MediaImageState {
+     for cand in super::parse::candidate_paths(directory, path, folder_hint, lookup) {
+         if !md.accepts_image(directory, &cand) {
++            // Never retry a rejected absolute image as a guessed relative path.
++            if cfg!(target_arch = "wasm32") && opencode_kit::path::is_absolute(&cand) {
++                return MediaImageState::Missing;
++            }
+             continue;
+         }
+         match md.read_image(directory, &cand) {
+diff --git a/crates/session-view/src/media/mod.rs b/crates/session-view/src/media/mod.rs
+index 1a6d720..803e638 100644
+--- a/crates/session-view/src/media/mod.rs
++++ b/crates/session-view/src/media/mod.rs
+@@ -98,7 +98,7 @@ impl crate::images::MediaStore {
+         key: &ClipKey,
+         token: u64,
+         href: String,
+-        source: Option<String>,
++        source: Option<rune::MediaSource>,
+     ) -> bool {
+         match kind {
+             ClipKind::Video => self.videos.finish_loading(key, token, href, source),
+@@ -109,7 +109,7 @@ impl crate::images::MediaStore {
+
+ enum ClipSlot {
+     Loading { href: String, token: u64 },
+-    Starting { href: String, source: String },
++    Starting { href: String, source: rune::MediaSource },
+     Active { href: String, clip: Weak<dyn Any> },
+ }
+
+@@ -152,7 +152,12 @@ impl ClipSlotsInner {
+                     total = total.saturating_add(href.capacity());
+                 }
+                 ClipSlot::Starting { href, source } => {
+-                    total = total.saturating_add(href.capacity()).saturating_add(source.capacity());
++                    let bytes = match source {
++                        rune::MediaSource::Url(url) => url.capacity(),
++                        rune::MediaSource::File(path) => path.capacity(),
++                        rune::MediaSource::Stream(stream) => stream.len() as usize,
++                    };
++                    total = total.saturating_add(href.capacity()).saturating_add(bytes);
+                 }
+             }
+         }
+@@ -174,7 +179,7 @@ impl ClipSlotsInner {
+     }
+
+     #[inline(never)]
+-    fn finish_loading(&self, key: &ClipKey, token: u64, href: String, source: Option<String>) -> bool {
++    fn finish_loading(&self, key: &ClipKey, token: u64, href: String, source: Option<rune::MediaSource>) -> bool {
+         let mut slots = self.slots.borrow_mut();
+         let matches_loading = matches!(
+             slots.get(key),
+@@ -335,7 +340,7 @@ impl<C> ClipSlots<C> {
+     /// Completes a `Loading` slot iff `(key, token, href)` still matches; returns `true` when
+     /// applied and `false` when stale (session switched, closed, or superseded).
+     #[inline]
+-    pub(crate) fn finish_loading(&self, key: &ClipKey, token: u64, href: String, source: Option<String>) -> bool {
++    pub(crate) fn finish_loading(&self, key: &ClipKey, token: u64, href: String, source: Option<rune::MediaSource>) -> bool {
+         self.inner.finish_loading(key, token, href, source)
+     }
+     #[inline]
+@@ -397,8 +402,8 @@ impl<C: 'static> ClipSlots<C> {
+ }
+
+ #[inline(never)]
+-fn start_player(source: &str, waker: Option<&Waker>, kind: ClipKind) -> Player {
+-    let source = rune::MediaSource::from(source);
++fn start_player(source: &rune::MediaSource, waker: Option<&Waker>, kind: ClipKind) -> Player {
++    let source = source.clone();
+     let player = match kind {
+         ClipKind::Video => Player::new(source),
+         ClipKind::Audio => Player::audio(source),
+diff --git a/crates/session-view/src/video.rs b/crates/session-view/src/video.rs
+index 022465a..557eb58 100644
+--- a/crates/session-view/src/video.rs
++++ b/crates/session-view/src/video.rs
+@@ -169,7 +169,7 @@ impl Clips {
+         self.slots.pause_prefix(session, key_prefix, |c| &c.player);
+     }
+
+-    pub(crate) fn finish_loading(&self, key: &crate::media::ClipKey, token: u64, href: String, source: Option<String>) -> bool {
++    pub(crate) fn finish_loading(&self, key: &crate::media::ClipKey, token: u64, href: String, source: Option<rune::MediaSource>) -> bool {
+         self.slots.finish_loading(key, token, href, source)
+     }
+
+@@ -359,7 +359,7 @@ mod ops {
+             <S as TimelineHost>::media_store_mut(self).videos.slots.begin_loading(key, href)
+         }
+         fn finish_loading(&mut self, key: &ClipKey, token: u64, href: String, source: Option<String>) {
+-            <S as TimelineHost>::media_store_mut(self).videos.slots.finish_loading(key, token, href, source);
++            <S as TimelineHost>::media_store_mut(self).videos.slots.finish_loading(key, token, href, source.map(Into::into));
+         }
+         fn load_reply_media(&mut self, key: &ClipKey, token: u64, path: &str, folder: Option<&str>, lookup: bool, tx: &mut Tx) -> ReplyMediaLoad {
+             <S as TimelineHost>::load_reply_media(self, ClipKind::Video, key, token, path, folder, lookup, tx)
+diff --git a/features/settings/src/prefs.rs b/features/settings/src/prefs.rs
+index 24abdf9..4ee942d 100644
+--- a/features/settings/src/prefs.rs
++++ b/features/settings/src/prefs.rs
+@@ -207,9 +207,9 @@ impl crate::Settings {
+     }
+
+     /// Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`):
+-    /// show images, video, and audio a reply names in inline code (off by default).
++    /// Show media by default on web, but respect a saved opt-out.
+     pub fn transcript_media(&self) -> bool {
+-        self.transcript_media.unwrap_or(false)
++        self.transcript_media.unwrap_or(cfg!(target_arch = "wasm32"))
+     }
+
+     /// Experimental › Model roles (`general.modelRoles`, `opencode#69420`): dedicated Settings ›

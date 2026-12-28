@@ -15,7 +15,7 @@
 # 兼容名：官方包只提供 bin/opencode；稳定通道 26.11 的 opencode 本身已是 v2，两者
 # bin/opencode 同名冲突（必须替换而非并存，见 packages-cli.nix）。历史自打包版同时
 # 提供 opencode2 入口名，这里用 symlinkJoin 补回 opencode2，避免既有调用路径失效。
-{ prev ? import <nixpkgs> { }, final ? prev, inputs ? { } }:
+{ prev ? import <nixpkgs> { }, final ? prev, inputs ? { }, customWeb ? true }:
 
 
 let
@@ -86,13 +86,9 @@ let
     outputHash = "sha256-7kLQ0Jzj/itC3SIMnw899GAYEfnXFN37RNgq3cadj7g=";
     outputHashMode = "recursive";
   };
-  # Rune Web 前端（packages/desktop/apps/web）：上游 CI 用 scripts/web.ps1 走
-  # Rust wasm32 + wasm-bindgen + pwsh + binaryen 构建；nix 沙箱里重建这套 wasm 工具链
-  # 代价不成比例（fat LTO + 整套 cargo 依赖 + PowerShell 脚本）。改从同版本官方 release
-  # 二进制里取出内嵌的 AppArchive（u32 LE 索引长 + JSON 索引 + brotli 压缩体），还原前端
-  # 目录，再经 OPENCODE_WEB_DIR 交给 build.ts —— 与上游 CI 传 OPENCODE_WEB_DIR 的路径
-  # 相同，最终产物内嵌的 Web UI 与官方二进制一致。
-  webBundle = final.master.stdenvNoCC.mkDerivation {
+  # 只复用同版本官方前端里的静态资源和独立的终端、拼写、Mermaid 等模块。
+  # 主程序、内置插件、页面及其缓存版本由下面的 Rune 源码构建生成。
+  webAssets = final.master.stdenvNoCC.mkDerivation {
     pname = "opencode-web-bundle";
     inherit version;
 
@@ -117,6 +113,14 @@ let
       runHook postInstall
     '';
   };
+  webBundle =
+    if customWeb
+    then import ./rune-web.nix {
+      pkgs = final.master;
+      inherit src version webAssets;
+      inherit (final.opencode-desktop-v2) cargoDeps;
+    }
+    else webAssets;
   # 上游未合并 PR #67971（fix(core): expose MiniMax effort levels as variants，
   # 对应 issue #54801、#71609）的两个提交，按 commit 用 Nix 标准 fetchpatch 导入。
   upstreamCommit = rev: hash: final.master.fetchpatch {
@@ -189,6 +193,7 @@ prev.symlinkJoin {
   passthru = {
     # Rune 桌面从同一份源码构建，并将这里的 CLI 作为 sidecar。
     inherit (upstream) version src;
+    inherit webBundle webAssets;
     mainProgram = "opencode";
   };
 

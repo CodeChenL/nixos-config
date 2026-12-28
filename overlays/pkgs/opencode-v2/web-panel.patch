@@ -1,0 +1,557 @@
+diff --git a/apps/desktop/src/plugin_host/services/audio.rs b/apps/desktop/src/plugin_host/services/audio.rs
+index 93f3c26..10e6fe0 100644
+--- a/apps/desktop/src/plugin_host/services/audio.rs
++++ b/apps/desktop/src/plugin_host/services/audio.rs
+@@ -91,6 +91,8 @@ impl binding::Service for AudioHost {
+                 ResolvedMedia::File(p) => AudioSource::File(p),
+                 #[cfg(not(target_arch = "wasm32"))]
+                 ResolvedMedia::AuthServer { server, path, ext } => AudioSource::AuthServer { server, path, ext },
++                #[cfg(target_arch = "wasm32")]
++                ResolvedMedia::AuthServer { .. } => AudioSource::Invalid("web audio uses Video.OpenAudio".into()),
+                 ResolvedMedia::Invalid(e) => AudioSource::Invalid(e),
+             };
+             app.plugins.shared.audio.borrow_mut().play_file(plugin, vm, source, volume, done.into_raw());
+diff --git a/apps/desktop/src/plugin_host/services/ui.rs b/apps/desktop/src/plugin_host/services/ui.rs
+index 9d58b9b..24bbe98 100644
+--- a/apps/desktop/src/plugin_host/services/ui.rs
++++ b/apps/desktop/src/plugin_host/services/ui.rs
+@@ -257,17 +257,25 @@ fn toast_handle(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, server: Option<std::syn
+     h
+ }
+
++fn panel_state_for_key(app: &App, session: &str, key: &str) -> u64 {
++    if app.narrow() {
++        let on_screen = app.active_session_id() == Some(session) && app.narrow_view() == key;
++        return if on_screen { 3 } else { app.tab_state(session, key).min(2) };
++    }
++    app.tab_state(session, key)
++}
++
+ /// Where a plugin's panel is in a session: 0 closed, 1 listed, 2 selected, 3 on screen.
+ pub fn panel_state(app: &App, plugin: &str, panel: &str, session: &str) -> u64 {
+-    if panel.contains(':') { return app.tab_state(session, panel); }
++    if panel.contains(':') { return panel_state_for_key(app, session, panel); }
+     let mut buf = [0u8; 128];
+     if let Some(need) = plugin.len().checked_add(1).and_then(|n| n.checked_add(panel.len())) && need <= buf.len() {
+         buf[..plugin.len()].copy_from_slice(plugin.as_bytes());
+         buf[plugin.len()] = b':';
+         buf[plugin.len() + 1..need].copy_from_slice(panel.as_bytes());
+-        if let Ok(key) = std::str::from_utf8(&buf[..need]) { return app.tab_state(session, key); }
++        if let Ok(key) = std::str::from_utf8(&buf[..need]) { return panel_state_for_key(app, session, key); }
+     }
+-    app.tab_state(session, &resolve_tab_key(plugin, panel, None))
++    panel_state_for_key(app, session, &resolve_tab_key(plugin, panel, None))
+ }
+
+ /// Whether the window lays out narrow (Desktop's `layout.narrow()`, under 768).
+diff --git a/apps/desktop/src/plugin_host/services/video.rs b/apps/desktop/src/plugin_host/services/video.rs
+index 51cfed9..34f0285 100644
+--- a/apps/desktop/src/plugin_host/services/video.rs
++++ b/apps/desktop/src/plugin_host/services/video.rs
+@@ -14,6 +14,8 @@ use rune::{Color, Drag, El, Icon, Phase, SurfaceFit, TextStyle, Transition, Tx,
+ use rune_psychoscript::NodeArgs;
+
+ use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
++#[cfg(target_arch = "wasm32")]
++use super::{arg_str, method};
+ use crate::App;
+ use crate::plugin_host::cx::{self, Dep};
+ use crate::plugin_host::images::load::Load;
+@@ -52,6 +54,19 @@ struct VideoHost {
+     vmx: Rc<Vmx>,
+ }
+
++fn video_intent(opts: Option<spec::VideoOpenOptions>) -> VideoIntent {
++    let mut intent = VideoIntent::default();
++    if let Some(opts) = opts {
++        intent.playing = opts.playing.unwrap_or(intent.playing);
++        intent.muted = opts.muted.unwrap_or(intent.muted);
++        intent.looping = opts.r#loop.unwrap_or(intent.looping);
++        if let Some(v) = opts.volume.filter(|v| v.is_finite()) {
++            intent.volume = (v as f32).clamp(0.0, 1.0);
++        }
++    }
++    intent
++}
++
+ impl VideoHost {
+     /// Runs `f` on the shared `Videos` registry with this plugin's id under `what`.
+     fn edit(&self, what: &str, f: impl FnOnce(&mut Videos, &str)) -> JsResult<()> {
+@@ -60,6 +75,20 @@ impl VideoHost {
+             Ok(())
+         })
+     }
++
++    /// Web-only companion to `Open`: audio uses Rune's `<audio>` backend, never
++    /// a video element (which requires nonzero picture metadata). Accepts the
++    /// same optional `VideoOpenOptions` record as `Video.Open`.
++    #[cfg(target_arch = "wasm32")]
++    fn open_audio(&self, src: String, opts: Option<spec::VideoOpenOptions>) -> JsResult<Val> {
++        let intent = video_intent(opts);
++        let vm_id = Some(self.vmx.vm.get());
++        with_app("Video.OpenAudio", |app| {
++            let source = resolve_audio_source(app, &self.vmx.half.id, self.vmx.half.server.as_deref(), &src);
++            let id = app.plugins.shared.videos.borrow_mut().open(&self.vmx.half.id, vm_id, source, intent);
++            Ok(id.map_or(Val::NULL, |id| Val::num(f64::from(id))))
++        })
++    }
+ }
+
+ impl binding::Service for VideoHost {
+@@ -69,15 +98,7 @@ impl binding::Service for VideoHost {
+         src: String,
+         opts: Option<spec::VideoOpenOptions>,
+     ) -> JsResult<Option<spec::VideoId>> {
+-        let mut intent = VideoIntent::default();
+-        if let Some(opts) = opts {
+-            intent.playing = opts.playing.unwrap_or(intent.playing);
+-            intent.muted = opts.muted.unwrap_or(intent.muted);
+-            intent.looping = opts.r#loop.unwrap_or(intent.looping);
+-            if let Some(v) = opts.volume.filter(|v| v.is_finite()) {
+-                intent.volume = (v as f32).clamp(0.0, 1.0);
+-            }
+-        }
++        let intent = video_intent(opts);
+         let vm_id = Some(self.vmx.vm.get());
+         with_app("Video.Open", |app| {
+             let source = resolve_video_source(app, &self.vmx.half.id, self.vmx.half.server.as_deref(), &src);
+@@ -171,6 +192,17 @@ impl binding::Service for VideoHost {
+
+ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+     binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(VideoHost { vmx: vmx.clone() }))?;
++    #[cfg(target_arch = "wasm32")]
++    {
++        let host = Rc::new(VideoHost { vmx: vmx.clone() });
++        method(ctx, obj, "OpenAudio", move |ctx, args| {
++            let src = arg_str(ctx, args, 0)?;
++            let opts = opencode_plugin_runtime::bindings::arg_opt_val(args, 1)
++                .map(|v| opencode_plugin_runtime::bindings::records::video_open_options::decode_fields(ctx, v))
++                .transpose()?;
++            host.open_audio(src, opts)
++        });
++    }
+     lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
+ }
+
+@@ -179,7 +211,6 @@ pub(crate) enum ResolvedMedia {
+     Url(String),
+     #[cfg(not(target_arch = "wasm32"))]
+     File(PathBuf),
+-    #[cfg(not(target_arch = "wasm32"))]
+     AuthServer { server: opencode_kit::client::Server, path: String, ext: String },
+     Invalid(String),
+ }
+@@ -245,9 +276,7 @@ pub(crate) fn resolve_media(app: &App, plugin: &str, origin: Option<&str>, src:
+         }
+         #[cfg(target_arch = "wasm32")]
+         {
+-            return ResolvedMedia::Invalid(
+-                "authenticated server media is unavailable on web".into(),
+-            );
++            return ResolvedMedia::AuthServer { server, path: src.to_owned(), ext: String::new() };
+         }
+     }
+
+@@ -305,10 +334,23 @@ pub fn resolve_video_source(app: &App, plugin: &str, origin: Option<&str>, src:
+         ResolvedMedia::AuthServer { server, path, ext } => {
+             VideoSource::AuthServer { server, path, ext }
+         }
++        #[cfg(target_arch = "wasm32")]
++        ResolvedMedia::AuthServer { server, path, ext } => {
++            VideoSource::AuthServer { server, path, ext, audio: false }
++        }
+         ResolvedMedia::Invalid(e) => VideoSource::Invalid(e),
+     }
+ }
+
++#[cfg(target_arch = "wasm32")]
++pub fn resolve_audio_source(app: &App, plugin: &str, origin: Option<&str>, src: &str) -> VideoSource {
++    match resolve_media(app, plugin, origin, src) {
++        ResolvedMedia::Url(url) => VideoSource::AudioUrl(url),
++        ResolvedMedia::AuthServer { server, path, ext } => VideoSource::AuthServer { server, path, ext, audio: true },
++        ResolvedMedia::Invalid(error) => VideoSource::Invalid(error),
++    }
++}
++
+ fn opt_bool(a: &NodeArgs, name: &str) -> Option<bool> {
+     if let Some(rune_psychoscript::Prop::Bool(b)) = a.get(name) { Some(*b) } else { None }
+ }
+diff --git a/crates/opencode-plugin-runtime/src/video/mod.rs b/crates/opencode-plugin-runtime/src/video/mod.rs
+index 681f0fd..68c9dfc 100644
+--- a/crates/opencode-plugin-runtime/src/video/mod.rs
++++ b/crates/opencode-plugin-runtime/src/video/mod.rs
+@@ -8,15 +8,13 @@
+ mod state;
+
+ use std::collections::HashMap;
+-#[cfg(not(target_arch = "wasm32"))]
+ use std::sync::atomic::{AtomicBool, Ordering};
+-#[cfg(not(target_arch = "wasm32"))]
+ use std::sync::{Arc, Mutex};
+
+ use rune::{Player, PlayerState, Waker};
+
+ pub use state::{ScrubEvent, VideoInfo, VideoIntent, VideoSnapshot, VideoSource, VideoStatus};
+-use state::{LastProps, PreviewSeek, ScrubState, VideoEffect, VideoEvent, VideoPhase, step_phase, step_scrub};
++use state::{DownloadedMedia, LastProps, PreviewSeek, ScrubState, VideoEffect, VideoEvent, VideoPhase, step_phase, step_scrub};
+
+ /// Maximum concurrent video handles one plugin may hold.
+ const MAX_PLUGIN_VIDEOS: usize = 32;
+@@ -37,7 +35,6 @@ struct Entry {
+ impl Entry {
+     fn snapshot(&self) -> VideoSnapshot {
+         match &self.phase {
+-            #[cfg(not(target_arch = "wasm32"))]
+             VideoPhase::Downloading { .. } => VideoSnapshot {
+                 has_player: false,
+                 status: VideoStatus::Loading,
+@@ -92,7 +89,6 @@ impl Entry {
+
+     fn info(&self) -> VideoInfo {
+         match &self.phase {
+-            #[cfg(not(target_arch = "wasm32"))]
+             VideoPhase::Downloading { .. } => VideoInfo {
+                 status: VideoStatus::Loading,
+                 playing: self.intent.playing,
+@@ -170,7 +166,6 @@ impl Entry {
+         match &self.phase {
+             VideoPhase::Failed { .. } => true,
+             VideoPhase::Active { player, .. } => matches!(player.state(), PlayerState::Failed(_)),
+-            #[cfg(not(target_arch = "wasm32"))]
+             VideoPhase::Downloading { .. } => false,
+         }
+     }
+@@ -180,22 +175,18 @@ impl Entry {
+     }
+ }
+
+-#[cfg(not(target_arch = "wasm32"))]
+-type DownloadDone = (u32, u64, Result<opencode_kit::client::TempMediaFile, String>);
++type DownloadDone = (u32, u64, Result<DownloadedMedia, String>);
+
+ /// Window-scoped store for all plugin video handles.
+ #[derive(Default)]
+ pub struct Videos {
+     waker: Option<Waker>,
+     next: u32,
+-    #[cfg(not(target_arch = "wasm32"))]
+     next_attempt: u64,
+     map: HashMap<u32, Entry>,
+     by_src: HashMap<(String, String), u32>,
+     changed: Vec<(String, u32)>,
+-    #[cfg(not(target_arch = "wasm32"))]
+     downloads: Arc<Mutex<Vec<DownloadDone>>>,
+-    #[cfg(not(target_arch = "wasm32"))]
+     downloads_pending: Arc<AtomicBool>,
+ }
+
+@@ -291,6 +282,15 @@ impl Videos {
+                 let status = VideoStatus::from_player(player.state());
+                 VideoPhase::Active { player, status, _temp: None }
+             }
++            #[cfg(target_arch = "wasm32")]
++            VideoSource::AudioUrl(url) => {
++                let player = Player::audio(rune::MediaSource::Url(url));
++                if let Some(w) = self.waker.clone() {
++                    player.set_waker(w);
++                }
++                let status = VideoStatus::from_player(player.state());
++                VideoPhase::Active { player, status }
++            }
+             #[cfg(not(target_arch = "wasm32"))]
+             VideoSource::AuthServer { server, path, ext } => {
+                 self.next_attempt += 1;
+@@ -315,6 +315,33 @@ impl Videos {
+                     VideoPhase::Failed { error: "failed to spawn video download worker".into(), transient: true }
+                 }
+             }
++            #[cfg(target_arch = "wasm32")]
++            VideoSource::AuthServer { server, path, audio, .. } => {
++                self.next_attempt += 1;
++                let attempt = self.next_attempt;
++                let downloads = self.downloads.clone();
++                let downloads_pending = self.downloads_pending.clone();
++                let waker = self.waker.clone();
++                let spawned = opencode_kit::async_task::spawn_async("plugin-video-web-media", async move {
++                    let result = opencode_ui::web_media_source(&server, &path)
++                        .await
++                        .map(|source| (source, audio))
++                        .map_err(|err| err.display_message());
++                    {
++                        let mut q = downloads.lock().unwrap_or_else(|e| e.into_inner());
++                        q.push((id, attempt, result));
++                        downloads_pending.store(true, Ordering::Release);
++                    }
++                    if let Some(w) = waker {
++                        w();
++                    }
++                });
++                if spawned.is_ok() {
++                    VideoPhase::Downloading { attempt }
++                } else {
++                    VideoPhase::Failed { error: "failed to spawn web media resolver".into(), transient: true }
++                }
++            }
+             VideoSource::Invalid(error) => VideoPhase::Failed { error, transient: true },
+         };
+
+@@ -627,7 +654,6 @@ impl Videos {
+         if !self.map.is_empty() || !self.changed.is_empty() {
+             return true;
+         }
+-        #[cfg(not(target_arch = "wasm32"))]
+         if self.downloads_pending.load(Ordering::Acquire) {
+             return true;
+         }
+@@ -636,7 +662,6 @@ impl Videos {
+
+     pub fn poll(&mut self) -> bool {
+         let mut changed = false;
+-        #[cfg(not(target_arch = "wasm32"))]
+         if self.downloads_pending.load(Ordering::Acquire) {
+             let landed = {
+                 let mut q = self.downloads.lock().unwrap_or_else(|e| e.into_inner());
+diff --git a/crates/opencode-plugin-runtime/src/video/state.rs b/crates/opencode-plugin-runtime/src/video/state.rs
+index ff45548..4bd6edd 100644
+--- a/crates/opencode-plugin-runtime/src/video/state.rs
++++ b/crates/opencode-plugin-runtime/src/video/state.rs
+@@ -3,17 +3,27 @@
+ #[cfg(not(target_arch = "wasm32"))]
+ use std::path::PathBuf;
+
++use rune::{Player, PlayerState, Waker};
++
+ #[cfg(not(target_arch = "wasm32"))]
+-use rune::Waker;
+-use rune::{Player, PlayerState};
++pub(super) type DownloadedMedia = opencode_kit::client::TempMediaFile;
++#[cfg(target_arch = "wasm32")]
++pub(super) type DownloadedMedia = (rune::MediaSource, bool);
+
+ /// Resolved source handed to `Videos::open`.
+ pub enum VideoSource {
+     Url(String),
++    #[cfg(target_arch = "wasm32")]
++    AudioUrl(String),
+     #[cfg(not(target_arch = "wasm32"))]
+     File(PathBuf),
+-    #[cfg(not(target_arch = "wasm32"))]
+-    AuthServer { server: opencode_kit::client::Server, path: String, ext: String },
++    AuthServer {
++        server: opencode_kit::client::Server,
++        path: String,
++        ext: String,
++        #[cfg(target_arch = "wasm32")]
++        audio: bool,
++    },
+     Invalid(String),
+ }
+
+@@ -157,7 +167,6 @@ impl VideoStatus {
+
+ /// Explicit lifecycle state machine for one plugin video handle.
+ pub(super) enum VideoPhase {
+-    #[cfg(not(target_arch = "wasm32"))]
+     Downloading { attempt: u64 },
+     Active {
+         player: Player,
+@@ -169,10 +178,9 @@ pub(super) enum VideoPhase {
+ }
+
+ pub(super) enum VideoEvent {
+-    #[cfg(not(target_arch = "wasm32"))]
+     Downloaded {
+         attempt: u64,
+-        result: Result<opencode_kit::client::TempMediaFile, String>,
++        result: Result<DownloadedMedia, String>,
+         waker: Option<Waker>,
+     },
+     Polled(PlayerState),
+@@ -182,7 +190,6 @@ pub(super) enum VideoEvent {
+ pub(super) enum VideoEffect {
+     None,
+     Changed,
+-    #[cfg(not(target_arch = "wasm32"))]
+     ApplyIntentAndChanged,
+ }
+
+@@ -211,6 +218,20 @@ pub(super) fn step_phase(phase: VideoPhase, event: VideoEvent) -> (VideoPhase, V
+                 Err(error) => (VideoPhase::Failed { error, transient: false }, VideoEffect::Changed),
+             }
+         }
++        #[cfg(target_arch = "wasm32")]
++        (VideoPhase::Downloading { attempt }, VideoEvent::Downloaded { attempt: a, result, waker }) if attempt == a => {
++            match result {
++                Ok((source, audio)) => {
++                    let player = if audio { Player::audio(source) } else { Player::new(source) };
++                    if let Some(w) = waker {
++                        player.set_waker(w);
++                    }
++                    let status = VideoStatus::from_player(player.state());
++                    (VideoPhase::Active { player, status }, VideoEffect::ApplyIntentAndChanged)
++                }
++                Err(error) => (VideoPhase::Failed { error, transient: false }, VideoEffect::Changed),
++            }
++        }
+         (
+             VideoPhase::Active {
+                 player,
+diff --git a/plugins/media/init.js b/plugins/media/init.js
+index 805471f..c3d14d5 100644
+--- a/plugins/media/init.js
++++ b/plugins/media/init.js
+@@ -129,6 +129,7 @@ module.exports = plugin.defineWindow((ctx) => {
+     const env = {
+         state, Server, Sessions, I18n, changed, reset, restart, page, total, kinds,
+         App: ctx.GetService("App"),
++        Layout,
+         Audio: ctx.GetService("Audio"),
+         Video: ctx.GetService("Video"),
+         Dialog: ctx.GetService("Dialog"),
+diff --git a/plugins/media/panel.js b/plugins/media/panel.js
+index ab444ac..9f2e184 100644
+--- a/plugins/media/panel.js
++++ b/plugins/media/panel.js
+@@ -134,9 +134,45 @@ function localFile(env, absolute) {
+     return absolute.startsWith("/") && !absolute.startsWith("//") ? absolute : null;
+ }
+
+-function mediaSource(env, item, local, path) {
++function posixWorkspaceRel(absolute, directory) {
++    if (typeof absolute !== "string" || typeof directory !== "string") return null;
++    // Only POSIX workspaces (leading single `/`, no backslashes or control chars).
++    // Windows workspaces stay behind Workspace.Relative so NTFS ADS (`:`) stays blocked.
++    if (!directory.startsWith("/") || directory.startsWith("//") || directory.includes("\\") ||
++        /[\u0000-\u001f\u007f-\u009f]/.test(directory)) return null;
++    if (!absolute.startsWith("/") || absolute.startsWith("//") || absolute.includes("\\") ||
++        /[\u0000-\u001f\u007f-\u009f]/.test(absolute)) return null;
++    if (directory.split("/").some((part) => part === "..")) return null;
++    const root = directory.replace(/\/+$/, "");
++    const prefix = root ? `${root}/` : "/";
++    if (!absolute.startsWith(prefix)) return null;
++    return absolute.slice(prefix.length);
++}
++
++function webSource(env, path, absolute, directory) {
++    if (typeof directory !== "string" || !directory) return null;
++    // Workspace.Relative rejects `:` cross-platform for Windows NTFS ADS defense.
++    // On POSIX workspaces, fall back to a strictly workspace-confined relative slice
++    // so valid POSIX filenames containing `:` (e.g. timestamps) stay playable.
++    const rel = path || posixWorkspaceRel(absolute, directory);
++    if (typeof rel !== "string" || !rel) return null;
++    if (/[\u0000-\u001f\u007f-\u009f]/.test(rel)) return null;
++    const parts = rel.split("/");
++    if (rel.startsWith("/") || rel.includes("\\") ||
++        /^[a-z]:/i.test(rel) ||
++        /^(?:[a-z][a-z0-9+.-]*|wrk_[A-Za-z0-9_-]+):(?:\/|~|[a-z]:)/i.test(rel) ||
++        parts.some((part) => !part || part === "." || part === "..")) return null;
++    const encoded = parts.map((part) => env.Server.EncodeUri(part)).join("/");
++    return `/api/fs/read/${encoded}?location%5Bdirectory%5D=${env.Server.EncodeUri(directory)}`;
++}
++
++function mediaSource(env, item, local, path, absolute, workspace) {
+     if (item.type !== "image" && item.type !== "audio" && item.type !== "video") return null;
+     if (item.blobID) return `/api/experimental/blob/${env.Server.EncodeUri(item.blobID)}/content`;
++    if (env.App.Platform === "web") {
++        if (item.type !== "audio" && item.type !== "video") return null;
++        return webSource(env, path, absolute, workspace || "");
++    }
+     if (path || !local) return null;
+     // Like timeline images, read indexed exports outside the workspace through
+     // the server in their own directory. Preserve the slash in / and C:/.
+@@ -155,8 +191,8 @@ function file(env, props, item) {
+     const absolute = item.environmentID === "local" ? item.path : null;
+     const path = absolute ? env.Workspace.Relative(absolute, props.directory) : null;
+     const local = localFile(env, absolute);
+-    const src = mediaSource(env, item, local, path);
+-    const playable = (item.type === "audio" || item.type === "video") && env.App.Platform !== "web";
++    const src = mediaSource(env, item, local, path, absolute, props.directory);
++    const playable = item.type === "audio" || item.type === "video";
+     const clip = playable ? src || local : null;
+     const out = { name, path, local, src, clip, preview: item.type === "image" && Boolean(src || (path && local)) };
+     env.state.files.set(key, out);
+diff --git a/plugins/media/player.js b/plugins/media/player.js
+index ad1a8f2..f8b3c33 100644
+--- a/plugins/media/player.js
++++ b/plugins/media/player.js
+@@ -19,6 +19,22 @@ function step(current, event) {
+     return { next: { status: "playing", src: event.src, run: {} }, effect: "play" };
+ }
+
++function isHiddenOnWeb(env) {
++    return env.App.Platform === "web" &&
++        env.Layout.PanelState("main", env.state.session) !== "visible" &&
++        !env.Dialog.IsOpen("video");
++}
++
++function armWebHideWatch(env, run) {
++    if (env.App.Platform !== "web" || run.video == null || run.hideTimer != null) return;
++    run.hideTimer = setTimeout(() => {
++        run.hideTimer = null;
++        if (env.state.playback.run !== run) return;
++        if (isHiddenOnWeb(env)) return dispatch(env, { type: "stop" });
++        armWebHideWatch(env, run);
++    }, 1000);
++}
++
+ async function dispatch(env, event) {
+     const previous = env.state.playback.run;
+     const transition = step(env.state.playback, event);
+@@ -29,6 +45,7 @@ async function dispatch(env, event) {
+     if (previous && previous !== run) {
+         previous.watch.Disconnect();
+         if (previous.timer != null) clearTimeout(previous.timer);
++        if (previous.hideTimer != null) clearTimeout(previous.hideTimer);
+         if (previous.video != null) {
+             previous.changes.Disconnect();
+             env.Video.Release(previous.video);
+@@ -47,11 +64,16 @@ async function dispatch(env, event) {
+             dispatch(env, { type: "stop" });
+         }
+     });
+-    if (event.kind === "audio") {
++    const webAudio = event.kind === "audio" && env.App.Platform === "web";
++    if (event.kind === "audio" && !webAudio) {
+         const ok = await env.Audio.PlayFileAsync(next.src).catch(() => false);
+         return dispatch(env, { type: "finished", run, ok });
+     }
+-    run.video = env.Video.Open(next.src, { playing: true });
++    // Rune's audio player has no video metadata or surface. Keep it behind the
++    // same handle as video so pause, seek, rate, ending and release stay shared.
++    run.video = webAudio
++        ? env.Video.OpenAudio(next.src, { playing: true })
++        : env.Video.Open(next.src, { playing: true });
+     if (run.video == null) return dispatch(env, { type: "finished", run, ok: false });
+     function update(id) {
+         if (id !== run.video || env.state.playback.run !== run) return;
+@@ -62,6 +84,7 @@ async function dispatch(env, event) {
+     }
+     run.changes = env.Video.Changed.Connect(update);
+     update(run.video);
++    if (env.state.playback.run === run) armWebHideWatch(env, run);
+ }
+
+ function clock(time) {
+@@ -82,7 +105,12 @@ function controls(env, item, expanded, button) {
+     if ((current.status === "playing" || !position?.duration) && run.timer == null) {
+         run.timer = setTimeout(() => {
+             run.timer = null;
+-            if (env.state.playback.run === run) env.changed.Fire();
++            if (env.state.playback.run !== run) return;
++            if (isHiddenOnWeb(env)) {
++                dispatch(env, { type: "stop" });
++                return;
++            }
++            env.changed.Fire();
+         }, 250);
+     }
+     if (!position) return null;
+@@ -97,7 +125,7 @@ function controls(env, item, expanded, button) {
+                 size: 12, lineHeight: 16, color: "text-base", tabular: true, noWrap: true, shrink: true, minW: 0,
+             }),
+             ui.row({ grow: 1 }, []),
+-            run.video != null && !expanded ? ui.iconButton({
++            item.type === "video" && run.video != null && !expanded ? ui.iconButton({
+                 key: `media-expand-${key}`, icon: "outline-expand", label: env.I18n.T("expand"), size: "small", variant: "ghost-muted",
+                 onPress: () => env.Dialog.Open("video", item),
+             }) : null,
