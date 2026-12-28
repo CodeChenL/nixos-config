@@ -1,10 +1,10 @@
 { inputs, final, prev }:
 let
-  version = "0.2.32";
+  version = "0.2.33";
   src = prev.fetchurl {
     url = "https://github.com/Wei-Shaw/sub2api/releases/download/v${version}/sub2api_${version}_linux_amd64.tar.gz";
-    # 官方 checksums.txt：sha256=1b27bf4ace5b41ac80152f5a6e87ca55a176ca7f76c4e83ddbb27016659ceb5d。
-    hash = "sha256-Gye/Ss5bQayAFS9abofKVaF2yn92xOg927JwFmWc610=";
+    # 官方 checksums.txt：sha256=221100a8ceda174b6a7d315b5c353906757350d9ffdc859a04a2b3c59aeffb97。
+    hash = "sha256-IhEAqM7aF0tqfTFbXDU5BnVzUNn/3IWaBKKzxZrv+5c=";
   };
 in
 prev.stdenv.mkDerivation {

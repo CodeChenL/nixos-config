@@ -62,7 +62,7 @@ flock -x /tmp/opencode/remote-47.254.93.245 ssh root@47.254.93.245 \
 
 ## Sub2API
 
-当前声明：`services.sub2api.enable = true`，版本 `0.2.32`，使用本机 PostgreSQL/Redis。
+当前声明：`services.sub2api.enable = true`，版本 `0.2.33`，使用本机 PostgreSQL/Redis。
 仅更新包时的重载与验收见 [Aliyun 主机说明](../hosts/Aliyun/README.md)。
 
 ### 升级前备份（以历史 0.2.12 → 0.2.16 迁移为例）
