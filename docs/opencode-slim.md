@@ -4,7 +4,7 @@ OpenCode 使用 `oh-my-opencode-slim` 替代 OMO；宿主为 **opencode-v2 2.6.7
 `overlays/pkgs/opencode-v2` 在 nixpkgs 官方 bun 构建配方上跟踪上游；内嵌模型目录由仓库
 锁定的 `models-dev` 输入构建，避免快照落后于新增模型）。上游 issue #51541（toggle 类模型无推理变体，含全部 MiMo）
 未修，mimo 字节补丁已**放弃**（无需 variant）；MiMo 模型（含 `mimo-v2.6-pro-ultraspeed`）及 MiniMax DeepSeek-Flash 使用该目录条目，不再在 `opencode.nix` 手工补 provider 模型。
-插件固定为 3.0.10 + PR #2074（commit 0e3478f）源码构建；3.0.10 的
+插件固定为 3.0.11 正式版（源码构建，已合入 PR #2074 与 #2094）；3.0.11 的
 task_report/内部唤醒继续走 `session.synthetic` admission，原先的
 `internal-initiator-coalescing.patch`（并发内部唤醒合并为一次 turn 的优化）仍未重基、
 当前未启用。PR #2074 增加了 `provider.content-filter`（含 OpenAI `cyber_policy`
@@ -57,7 +57,7 @@ Rune Web 默认打开「设置 → 实验 → 时间线中的媒体」，已手�
 ### 额度查询
 
 OpenCode Web/Desktop 没有插件侧栏接口，额度通过 `@slkiser/opencode-quota`
-（overlay `overlays/pkgs/opencode-quota`，6.7.0）的 `/quota`、`/quota_usage`、
+（overlay `overlays/pkgs/opencode-quota`，6.7.1）的 `/quota`、`/quota_usage`、
 `/quota_status` 斜杠命令在聊天中输出报告，不触发模型回复；TUI 另有侧栏/状态栏。
 AGY ACP 额度走 `OPENCODE_QUOTA_AGY_CLI=1` + `OPENCODE_AGY_PATH` 调用
 `agy usage --json`（未使用 google-agy-auth companion）。`~/.config/opencode/opencode-quota/settings.jsonc`
@@ -74,7 +74,7 @@ AGY ACP 额度走 `OPENCODE_QUOTA_AGY_CLI=1` + `OPENCODE_AGY_PATH` 调用
   核对清单。仅当清单全是旧版生成值时才执行 `opencode-caps migrate-500k`：
   它删除这些配对字段并启用新策略，保留 `output` 等其他设置。旧版曾覆盖的原值无法推断。
 - `home/chen/opencode-slim.nix`：Slim 角色、模型链、fallback 和并行设置。
-- `overlays/pkgs/oh-my-opencode-slim/default.nix`：固定源码、依赖、构建和回归测试（3.0.10 + PR #2074 补丁源码）。
+- `overlays/pkgs/oh-my-opencode-slim/default.nix`：固定源码、依赖、构建和回归测试（3.0.11 正式版源码）。
 
 主代理为 `orchestrator`，不固定主会话模型，保留用户通过模型选择器选择的模型。
 仅使用 slim 内置 5 角色（**不自定义 agent**）：角色提示词由 slim 自动注入，配置只负责模型。
@@ -132,8 +132,8 @@ fallback 配置为 `maxRetries = 5`、`retryDelayMs = 10000`（10s）。
 流中断）不再立即切换模型：PR #2074 在 OpenCode 2.6 的 native continuation 路径下，
 先在同一 provider/model/variant 上追加至多两次 `CONTINUE` 重试；预算按 `sessionID`
 持久化（子会话独立，删除会话清理，用户 Stop 丢弃挂起 continuation），两次耗尽后才
-进入正常 fallback 链并沿用 `maxRetries`/`retryDelayMs`。3.0.10 起 per-agent
-`skills`/`mcps` 字段已移除，统一由 OpenCode `permissions` 管理。
+进入正常 fallback 链并沿用 `maxRetries`/`retryDelayMs`。3.0.11 起恢复了 per-agent
+`skills`/`mcps` 注册默认项（ADR-006），与 OpenCode 全局 `permissions` 并用。
 V1 内部完成通知和自动继续优先沿用已切换的模型；新的用户轮次可重新选择。
 PR #2074 继续使用宿主 retry hook 切换模型；旧的 abort 加 prompt 重放 fallback 路径
 仍关闭。

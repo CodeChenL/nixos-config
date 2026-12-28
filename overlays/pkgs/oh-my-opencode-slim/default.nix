@@ -1,8 +1,8 @@
 { final, prev, ... }:
 
 let
-  # 3.0.10 + PR #2074（content-filter 同模型 CONTINUE 重试；commit 0e3478f）。
-  version = "3.0.10";
+  # 3.0.11 正式版（已合入 PR #2074 content-filter 同模型 CONTINUE 重试与 #2094；tag v3.0.11）。
+  version = "3.0.11";
   bun = final.unstable.bun;
   # 宿主（opencode-v2）编译期 catalog：github.com/anomalyco/opencode 的
   # package.json → workspaces.catalog。@opentui/* 与 solid-js 由 TUI 宿主与插件
@@ -18,9 +18,9 @@ let
     "solid-js" = "1.9.17";
   };
   src = prev.fetchzip {
-    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/0e3478f67e9f9b63f3269b98fe6543d4e962dc47";
+    url = "https://codeload.github.com/alvinunreal/oh-my-opencode-slim/tar.gz/e630bf1b89e033e7662d73b50f36868feb71df71";
     extension = "tar.gz";
-    hash = "sha256-NCgSEof2fQ0X3LzoripsIQaDqLk6MlbWo4O45XRCz9w=";
+    hash = "sha256-ZB31bHVdH/BO3p+N6aCe8yJEouS35zNtFSXqccMxN68=";
   };
   nodeModules = prev.stdenvNoCC.mkDerivation {
     pname = "oh-my-opencode-slim-deps";

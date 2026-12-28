@@ -10,14 +10,14 @@
 # 本仓库 opencode-v2 2.6.7 满足。Web UI 没有插件侧栏接口，Web 端只通过斜杠命令
 # 在聊天中输出报告。
 let
-  version = "6.7.0";
+  version = "6.7.1";
 in
 prev.runCommand "opencode-quota-${version}.tgz"
   {
     src = prev.fetchurl {
       url = "https://registry.npmjs.org/@slkiser/opencode-quota/-/opencode-quota-${version}.tgz";
-      # npm 官方 integrity: sha512-XupPVMDcwResRoWdTjSAiJ+jqQIMC4WoTQNuT6J4mdCHT+lgO3NcRG/N9/B30dbWD068WYy5Jb31MbU7IxXrAA==
-      hash = "sha256-NiS6dEUM4Mg3hszo8o8n9pjs9mtkqwjvjnK7ihqtVkE=";
+      # npm 官方 integrity: sha512-hHOHQMU/cgENyn47NEgKN46m8jspjjZmwMtyT9GTlJqdm3OHyxaRkwUi4Z3P/N1zKVNv9Y4OjdkcQYwJwBkNJQ==
+      hash = "sha256-b+bMgVgqowfqBbrmnIKelA9VOoAQxFh91e4WnDCM5xk=";
     };
     nativeBuildInputs = [ prev.gnutar prev.gzip prev.nodejs ];
     passthru = { inherit version; };

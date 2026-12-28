@@ -18,13 +18,13 @@
 # 合入 2.27.0+，故不再打补丁。compaction-model.test.mjs 转为回归守护上游合入后的行为：
 # 注入内容带会话当前 model/variant（"default" variant 按 OpenCode 归一化省略）。
 let
-  version = "3.2.1";
+  version = "3.3.0";
 in
 prev.runCommand "opencode-mem-${version}.tgz"
   {
     src = prev.fetchurl {
       url = "https://registry.npmjs.org/opencode-mem/-/opencode-mem-${version}.tgz";
-      hash = "sha256-3q2XN+hsh5mF5Cm97bdGdmSWXNSrV7YHdxL8HUQuiRk=";
+      hash = "sha256-17GWg505CU/A7KqnOrM0fgdFO+0TR6x6ZzJEx3mY7cw=";
     };
     nativeBuildInputs = [ prev.gnutar prev.gzip prev.nodejs ];
     passthru = { inherit version; };
