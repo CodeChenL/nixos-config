@@ -36,7 +36,7 @@ let
     ];
 
     const prependProxy = [
-      { name: "SOCKS5-Proxy", type: "socks5", server: "192.168.2.3", port: 7891, udp: true },
+      { name: "SOCKS5-Proxy", type: "socks5", server: "192.168.2.5", port: 7891, udp: true },
       // Aliyun 代理节点：服务端 mixed-proxy/vless 已于 2026-11-18 停用（8443/8444 全撤，
       // 见 hosts/Aliyun），客户端节点保留待日后重新挂载、随时开启；未启用期间
       // 探活失败属预期，不影响其余节点。

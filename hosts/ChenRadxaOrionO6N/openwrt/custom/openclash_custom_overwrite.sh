@@ -22,7 +22,7 @@ begin
   local_proxy = {
     'name' => local_proxy_name,
     'type' => 'socks5',
-    'server' => '192.168.2.4',
+    'server' => '192.168.2.5',
     'port' => 7891,
     'udp' => true
   }

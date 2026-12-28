@@ -42,7 +42,7 @@ o6n-openwrt-reconcile.service 使用 `wantedBy=multi-user.target`、`Type=onesho
 6. OpenClash 变更会失效 `/tmp/openclash.change`，强制绕过 quick start。覆写成功才原子创建 `/tmp/o6n-openclash-overwrite.ok`；start/restart 后必须同时确认进程 running 和本次成功标记，否则保留 pending，不能以上游退出码或进程存在代替生成成功。
 7. 同步容器 root 密码；awk 直接读取容器内 root-only UCI，hash 不进入 argv 或进程环境。关键步骤失败即返回失败。
 
-`custom/openclash_custom_overwrite.sh` 只注入本地 `SOCKS5-Proxy`（192.168.2.4:7891）和所需 DIRECT 规则（当前直连 IP 为 47.254.93.245）。它会幂等清理旧脚本加入的 Aliyun 节点及组引用，并将旧 `Aliyun-*` provider 引用恢复为 DIRECT；现有 DIRECT 和其他可用 provider 设置不变。脚本不读取额外秘密，仅使用既有 ruby-yaml 与 BusyBox mktemp，在同目录原子替换；YAML aliases 可用，失败保留原配置并清除成功标记。
+`custom/openclash_custom_overwrite.sh` 只注入本地 `SOCKS5-Proxy`（192.168.2.5:7891）和所需 DIRECT 规则（当前直连 IP 为 47.254.93.245）。它会幂等清理旧脚本加入的 Aliyun 节点及组引用，并将旧 `Aliyun-*` provider 引用恢复为 DIRECT；现有 DIRECT 和其他可用 provider 设置不变。脚本不读取额外秘密，仅使用既有 ruby-yaml 与 BusyBox mktemp，在同目录原子替换；YAML aliases 可用，失败保留原配置并清除成功标记。
 
 ### 镜像漂移与安全迁移
 
