@@ -48,7 +48,15 @@ let
 
   kicad =
     if konnect-addon != null
-    then prev.kicad.override { addons = [ konnect-addon ]; }
+    then prev.kicad.override {
+      addons = [ konnect-addon ];
+      # 10.0.8 的 stock data 中 scripting 是目录链接，symlinkJoin 会跳过
+      # 后续 addon 的同名目录。仅在这里用 buildEnv 递归合并，保留内置插件。
+      symlinkJoin = args:
+        if (args.name or null) == "kicad_stock_data_path"
+        then prev.buildEnv { inherit (args) name paths; }
+        else prev.symlinkJoin args;
+    }
     else prev.kicad;
 
   llmAgents = inputs.llm-agents.packages.${prev.stdenv.hostPlatform.system};
