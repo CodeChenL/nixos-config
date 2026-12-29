@@ -140,6 +140,9 @@ in
     # 走 agy CLI 账号查询（agy usage --json）；服务端显式指定绝对路径。
     OPENCODE_QUOTA_AGY_CLI = "1";
     OPENCODE_AGY_PATH = "${pkgs.antigravity-cli}/bin/agy";
+    # agy acp 静默不活跃超时（仅在等待上游输出且无用户/工具等待时计时）：由默认 90 分钟
+    # 缩至 5 分钟，避免弱网 TCP 半开长时间挂死；配合重试补丁最多自动重拉 2 次。
+    AGY_PROMPT_TIMEOUT_MS = "300000";
   };
   home.packages = [
     (pkgs.writeShellScriptBin "ocs" ''
@@ -603,6 +606,7 @@ in
         "OPENCODE_ENABLE_EXA=1"
         "OPENCODE_QUOTA_AGY_CLI=1"
         "OPENCODE_AGY_PATH=${pkgs.antigravity-cli}/bin/agy"
+        "AGY_PROMPT_TIMEOUT_MS=300000"
       ];
     };
 

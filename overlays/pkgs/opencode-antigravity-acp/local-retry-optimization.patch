@@ -1,0 +1,1376 @@
+diff --git a/src/history-sanitizer.ts b/src/history-sanitizer.ts
+index b4a866e..1e2b342 100644
+--- a/src/history-sanitizer.ts
++++ b/src/history-sanitizer.ts
+@@ -8,8 +8,14 @@ export const ACP_PROVIDER_ID = "antigravity-acp"
+
+ export const UNSAFE_INTERNAL_SIGNATURE = /\bsession_move\b|tools\.opencode\./i
+
++/**
++ * Quota, rate-limit, and auth/permission errors that must halt immediately and
++ * trip the circuit breaker (never retried — protects the account from retry
++ * storms). Transient network / 5xx errors are intentionally excluded so `agy`'s
++ * own retry loop and OpenCode Core's backoff retry can recover automatically.
++ */
+ export const API_ERROR_ABORT_PATTERN =
+-  /API error \(attempt \d+\)|RESOURCE_EXHAUSTED|Individual quota reached|\(code 429\)|\(code 403\)|PERMISSION_DENIED/i
++  /RESOURCE_EXHAUSTED|Individual quota reached|\(code 429\)|TOO_MANY_REQUESTS|\(code 403\)|PERMISSION_DENIED|UNAUTHENTICATED|\(code 401\)/i
+
+ /**
+  * Narrower pattern for streamed `agent_message_chunk` text: matches only `agy`'s
+@@ -20,6 +26,92 @@ export const API_ERROR_ABORT_PATTERN =
+  */
+ export const STREAMED_API_ERROR_PATTERN = /^\s*(?:⚠\uFE0F?[ \t]*)?API error \(attempt \d+\):/i
+
++/**
++ * Runtime network error codes recognized by OpenCode Core (`@opencode/ai`'s
++ * `networkError` + `ModelRetry`): `ENOTFOUND` / `ENETUNREACH` engage Core's
++ * 1-hour offline recovery schedule; `ECONNREFUSED` / `ETIMEDOUT` / `ECONNRESET`
++ * engage Core's general exponential retry schedule (2s→10s, up to 10 retries).
++ */
++export type TransientNetworkCode =
++  | "ENOTFOUND"
++  | "ENETUNREACH"
++  | "ECONNREFUSED"
++  | "ETIMEDOUT"
++  | "ECONNRESET"
++
++const CERTIFICATE_ERROR_PATTERN =
++  /(?:ERR_CERT_|ERR_TLS_CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|CERT_SIGNATURE_FAILURE|CERT_REVOKED|HOSTNAME_MISMATCH|UNKNOWN_CA|certificate verify failed|self[ -]signed certificate|\bx509:)/i
++
++const CLIENT_NON_RETRYABLE_PATTERN =
++  /\(code 4\d\d\)|\bINVALID_ARGUMENT\b|\bFAILED_PRECONDITION\b|\bNOT_FOUND\b|\bOUT_OF_RANGE\b/i
++
++const LOCAL_ACP_TIMEOUT_PATTERN = /\bACP request [^\n]+ timed out\b/i
++
++const DNS_UNREACHABLE_PATTERN =
++  /\bENOTFOUND\b|\bEAI_AGAIN\b|no such host|temporary failure in name resolution|name resolution|could not resolve host|dns lookup/i
++
++const ROUTE_UNREACHABLE_PATTERN =
++  /\bENETUNREACH\b|\bEHOSTUNREACH\b|\bENETDOWN\b|network is unreachable|no route to host|network is down/i
++
++const CONN_REFUSED_PATTERN = /\bECONNREFUSED\b|connection refused|proxyconnect/i
++
++const NETWORK_TIMEOUT_PATTERN =
++  /\bETIMEDOUT\b|\bDEADLINE_EXCEEDED\b|i\/o timeout|tls handshake timeout|context deadline exceeded|connection timed out|request timed out|\(code 504\)|504 gateway timeout/i
++
++const TRANSIENT_STREAM_OR_5XX_PATTERN =
++  /\bECONNRESET\b|\bEPIPE\b|\bECONNABORTED\b|connection reset|broken pipe|unexpected eof|:\s*eof\b|\(eof\)|socket hang up|connection closed|stream closed|transport is closing|http2:.*(?:lost|closed|goaway)|use of closed network connection|\bUNAVAILABLE\b|code\s*=\s*Unavailable|\(code 50[023]\)|502 bad gateway|503 service unavailable|500 internal server error|temporarily unavailable|service unavailable|overloaded|upstream connect error/i
++
++export function acpErrorStatus(err: unknown): string {
++  const status = (err as { acpData?: { status?: unknown } } | null)?.acpData?.status
++  return typeof status === "string" ? status.trim().toUpperCase() : ""
++}
++
++/**
++ * Classifies an ACP error as a transient network or upstream 5xx failure and
++ * maps it to a POSIX error code recognized by OpenCode Core's `ModelRetry`.
++ * Always returns `undefined` for quota/auth errors, deterministic 4xx/protocol
++ * errors, TLS certificate errors, and local `ACP request ... timed out` errors.
++ */
++export function classifyTransientNetworkCode(err: unknown): TransientNetworkCode | undefined {
++  if (!err) return undefined
++  const e = err as {
++    message?: unknown
++    code?: unknown
++    acpCode?: unknown
++  }
++  const msg = typeof err === "string" ? err : typeof e.message === "string" ? e.message : ""
++  const existingCode = typeof e.code === "string" ? e.code : ""
++  const acpStatus = acpErrorStatus(err)
++  // A structured refusal outranks ambiguous text such as "model unavailable".
++  if (acpStatus && !["UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED", "UNKNOWN"].includes(acpStatus)) return undefined
++  if (API_ERROR_ABORT_PATTERN.test(msg)) return undefined
++  if (
++    e.acpCode === -32000 ||
++    e.acpCode === -32600 ||
++    e.acpCode === -32601 ||
++    e.acpCode === -32602
++  ) {
++    return undefined
++  }
++  if (LOCAL_ACP_TIMEOUT_PATTERN.test(msg)) return undefined
++  const combined = existingCode ? `${existingCode} ${msg}` : msg
++  if (CERTIFICATE_ERROR_PATTERN.test(combined)) return undefined
++  if (CLIENT_NON_RETRYABLE_PATTERN.test(msg)) return undefined
++
++  if (DNS_UNREACHABLE_PATTERN.test(combined)) return "ENOTFOUND"
++  if (ROUTE_UNREACHABLE_PATTERN.test(combined)) return "ENETUNREACH"
++  if (CONN_REFUSED_PATTERN.test(combined)) return "ECONNREFUSED"
++  if (acpStatus === "DEADLINE_EXCEEDED" || NETWORK_TIMEOUT_PATTERN.test(combined)) return "ETIMEDOUT"
++  if (
++    acpStatus === "UNAVAILABLE" ||
++    acpStatus === "INTERNAL" ||
++    TRANSIENT_STREAM_OR_5XX_PATTERN.test(combined)
++  ) {
++    return "ECONNRESET"
++  }
++  return undefined
++}
++
+ const ALLOWED_INSTRUCTION_KEYS = new Set([
+   "core/instructions",
+   "core/skill-guidance",
+@@ -1010,7 +1102,9 @@ export function isSyntheticRestartAfterError(prompt: LanguageModelV3Prompt): boo
+     return textParts.some(
+       (part) =>
+         part.includes("Antigravity ACP halted") ||
+-        part.split(/\r?\n/).some((line) => STREAMED_API_ERROR_PATTERN.test(line)),
++        part
++          .split(/\r?\n/)
++          .some((line) => STREAMED_API_ERROR_PATTERN.test(line) && API_ERROR_ABORT_PATTERN.test(line)),
+     )
+   }
+
+diff --git a/src/session-bridge.ts b/src/session-bridge.ts
+index f8641d0..7ea96ec 100644
+--- a/src/session-bridge.ts
++++ b/src/session-bridge.ts
+@@ -33,8 +33,10 @@
+   ACP_PROVIDER_ID,
+   API_ERROR_ABORT_PATTERN,
+   STREAMED_API_ERROR_PATTERN,
++  acpErrorStatus,
+   buildTextOnlyHandoffPromptBlocks,
+   buildThinAcpPromptBlocks,
++  classifyTransientNetworkCode,
+   extractToolResultsFromPrompt,
+   hasUnseenNonAcpAssistantHistory,
+   isSyntheticRestartAfterError,
+@@ -152,6 +154,13 @@
+   inactivityResume?: () => void
+   promptSettled: boolean
+   abortedOnApiError?: boolean
++  /** True once any native or relayed MCP/question tool ran during this prompt (never auto-replay). */
++  hadToolActivity?: boolean
++  /** First prompt on a fresh session, not yet acknowledged by the worker. */
++  freshHandoffId?: string
++  /** Count of suppressed transient `API error (attempt N)` banners seen in this turn. */
++  transientRetryBanners?: number
++  unresolvedRetry?: boolean
+   promptResult?: AcpPromptResult
+   promptError?: Error
+ }
+@@ -220,6 +229,8 @@
+   primaryPending?: number
+   /** Relayed call IDs dispatched by turns that ended before results arrived (bounded, cleared on fresh user input). */
+   abandonedCallIds?: Set<string>
++  /** Consecutive pre-tool prompt inactivity timeouts (caps Core auto-retries for wedged turns). */
++  consecutivePromptTimeouts?: number
+ }
+
+ interface WarmSpare {
+@@ -314,11 +325,47 @@
+ }
+
+ /**
++ * Upper bound on suppressed transient `API error (attempt N)` banners per turn
++ * before treating an unknown non-quota retry loop as exhausted.
++ */
++const MAX_TRANSIENT_BANNER_RETRIES = 5
++
++/**
++ * Maximum consecutive local `AcpTimeoutError` retries handed to OpenCode Core
++ * before surfacing a clean timeout message (prevents 10x multi-minute loops).
++ */
++const MAX_CONSECUTIVE_TIMEOUT_RETRIES = 2
++
++/** Default backoff delays for local `session/resume` retries on transient network errors. */
++const DEFAULT_RESUME_RETRY_DELAYS_MS: readonly number[] = [500, 1500]
++
++function tagNetworkCode(err: unknown, code: string): Error {
++  const error = err instanceof Error ? err : new Error(String(err))
++  return Object.assign(error, { code })
++}
++
++function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
++  if (ms <= 0) return Promise.resolve()
++  if (signal?.aborted) return Promise.resolve()
++  return new Promise<void>((resolve) => {
++    const onAbort = () => {
++      clearTimeout(timer)
++      resolve()
++    }
++    const timer = setTimeout(() => {
++      signal?.removeEventListener("abort", onAbort)
++      resolve()
++    }, ms)
++    signal?.addEventListener("abort", onAbort, { once: true })
++  })
++}
++
++/**
+  * Fatal/auth-level errors trip the "global" cooldown (all models blocked).
+  * Everything else reaching the breaker is pool quota exhaustion.
+  */
+ function isGlobalBreakerError(message: string): boolean {
+-  return /\(code 403\)|PERMISSION_DENIED/i.test(message)
++  return /\(code 403\)|PERMISSION_DENIED|\(code 401\)|UNAUTHENTICATED/i.test(message)
+ }
+
+ let sharedCatalog: readonly AcpDiscoveredModel[] | undefined
+@@ -481,6 +528,7 @@
+   private readonly promptTimeoutMs: number
+   private readonly defaultCodeModeEnabled: boolean
+   private readonly shell: ShellBridge
++  private readonly resumeRetryDelaysMs: readonly number[]
+
+   constructor(
+     private readonly ctx: Plugin.Context,
+@@ -495,6 +543,8 @@
+       readonly flockPath?: string | null
+       readonly readPreamble?: typeof readAcpPreamble
+       readonly defaultCodeModeEnabled?: boolean
++      /** Injectable backoff delays for transient `session/resume` network retries (tests). */
++      readonly resumeRetryDelaysMs?: readonly number[]
+     },
+   ) {
+     this.onStateChanged = onStateChanged
+@@ -575,6 +625,7 @@
+     const rawOpts = (ctx as { options?: Record<string, unknown> } | undefined)?.options
+     this.idleTimeoutMs = resolveIdleTimeoutMs(rawOpts?.idleTimeoutMs)
+     this.promptTimeoutMs = resolvePromptTimeoutMs(rawOpts?.promptTimeoutMs)
++    this.resumeRetryDelaysMs = options?.resumeRetryDelaysMs ?? DEFAULT_RESUME_RETRY_DELAYS_MS
+   }
+
+   async start(): Promise<void> {
+@@ -1619,7 +1670,11 @@
+
+   private async ensureAcpSession(
+     s: BridgeSession,
+-    opts?: { readonly retryOnStale?: boolean; readonly markFreshHandoff?: boolean },
++    opts?: {
++      readonly retryOnStale?: boolean
++      readonly markFreshHandoff?: boolean
++      readonly signal?: AbortSignal
++    },
+   ): Promise<{ proc: AcpProcess; acpSessionId: string; freshSession: boolean }> {
+     if (this.disposed) throw new PluginDisposedError()
+     // Join in-flight work instead of fanning out: every waiter that survives a
+@@ -1628,6 +1683,7 @@
+     // the loop always terminates (return or single-spawner break).
+     for (;;) {
+       if (this.disposed) throw new PluginDisposedError()
++      opts?.signal?.throwIfAborted()
+       const retiring = s.retireLock
+       if (retiring) {
+         try {
+@@ -1916,21 +1972,54 @@
+         let res: any
+         let resumedSessionId: string | undefined
+         if (storedId) {
+-          try {
+-            res = await proc.resumeSession({
+-              sessionId: storedId,
+-              cwd: s.cwd,
+-              mcpServers,
+-            })
+-            // ACP allows session/resume to succeed with `{}` without echoing the sessionId.
+-            if (res && typeof res === "object" && !Array.isArray(res)) {
+-              resumedSessionId =
+-                typeof res.sessionId === "string" && res.sessionId.length > 0 ? res.sessionId : storedId
++          const allowLocalRetry = opts?.retryOnStale !== false
++          const delays = allowLocalRetry ? this.resumeRetryDelaysMs : []
++          let resumeAttempt = 0
++          for (;;) {
++            opts?.signal?.throwIfAborted()
++            try {
++              res = await proc.resumeSession({
++                sessionId: storedId,
++                cwd: s.cwd,
++                mcpServers,
++              })
++              // ACP allows session/resume to succeed with `{}` without echoing the sessionId.
++              if (res && typeof res === "object" && !Array.isArray(res)) {
++                resumedSessionId =
++                  typeof res.sessionId === "string" && res.sessionId.length > 0 ? res.sessionId : storedId
++              }
++              break
++            } catch (err) {
++              opts?.signal?.throwIfAborted()
++              if (s.startGeneration !== startGeneration) break
++              if (mayFallBackToNewSession(err)) {
++                res = undefined
++                break
++              }
++              const netCode = classifyTransientNetworkCode(err)
++              if (netCode && !this.disposed && !proc.isClosed) {
++                if (resumeAttempt < delays.length) {
++                  const delay = delays[resumeAttempt++]!
++                  this.diag(s, "session/resume transient network error; retrying locally", undefined, {
++                    attempt: resumeAttempt,
++                    delayMs: delay,
++                    code: netCode,
++                  })
++                  await sleepAbortable(delay, opts?.signal)
++                  if (this.disposed) throw new PluginDisposedError()
++                  if (s.startGeneration !== startGeneration) throw new StaleAcpStartError()
++                  opts?.signal?.throwIfAborted()
++                  if (!proc.isClosed) continue
++                }
++                // Still failing with a transient network error: bubble with a POSIX network
++                // code so OpenCode Core can retry with backoff instead of permanently failing
++                // or falling back to an empty session/new.
++                throw tagNetworkCode(err, netCode)
++              }
++              throw new AcpResumeFailedError(err)
+             }
+-          } catch (err) {
+-            if (s.startGeneration === startGeneration && !mayFallBackToNewSession(err)) throw new AcpResumeFailedError(err)
+-            res = undefined
+           }
++          opts?.signal?.throwIfAborted()
+           if (s.startGeneration !== startGeneration) throw new StaleAcpStartError()
+         }
+
+@@ -1945,11 +2034,19 @@
+           throwIfStale()
+         }
+         if (!resumedSessionId) {
++          opts?.signal?.throwIfAborted()
+           freshSession = true
+-          res = await proc.newSession({
+-            cwd: s.cwd,
+-            mcpServers,
+-          })
++          try {
++            res = await proc.newSession({
++              cwd: s.cwd,
++              mcpServers,
++            })
++          } catch (err) {
++            opts?.signal?.throwIfAborted()
++            const netCode = classifyTransientNetworkCode(err)
++            if (netCode) throw tagNetworkCode(err, netCode)
++            throw err
++          }
+         }
+
+         const deliveredPreambleId = freshSession
+@@ -2087,12 +2184,18 @@
+     }
+     this.clearIdleTimer(s)
+     s.lastError = `agy acp exited (code=${code}, signal=${signal})${tail ? `: ${tail.split("\n").at(-1)}` : ""}`
++    // onExit runs synchronously before the rejected prompt's catch handler.
++    const active = s.activeTurn
++    if (active?.freshHandoffId && active.freshHandoffId === s.acpSessionId &&
++        !active.hadToolActivity && !active.promptSettled) {
++      s.pendingFreshHandoff = true
++      s.pendingFreshHandoffId = active.freshHandoffId
++    }
+     s.acpSessionId = undefined
+     s.acpToolsSignature = undefined
+     s.lastModelId = undefined
+     s.lastModeApplied = undefined
+     s.settlingPrompt = undefined
+-    s.pendingFreshHandoff = undefined
+     if (s.activeTurn) {
+       const turn = s.activeTurn
+       this.releaseTurnInactivityPause(turn)
+@@ -2100,10 +2203,12 @@
+         clearTimeout(turn.flushTimer)
+         turn.flushTimer = undefined
+       }
+-      this.finishControllerWithError(
+-        turn,
+-        new Error(s.lastError),
+-      )
++      const exitErr = new Error(s.lastError)
++      if (!turn.hadToolActivity) {
++        const netCode = classifyTransientNetworkCode(exitErr)
++        if (netCode) tagNetworkCode(exitErr, netCode)
++      }
++      this.finishControllerWithError(turn, exitErr)
+       for (const c of turn.pendingMcpCalls.values()) {
+         if (!c.resolved) {
+           c.resolved = true
+@@ -2254,6 +2359,7 @@
+     }
+
+     const toolCallId = `oc_question_${++turn.partSeq}_${Math.random().toString(36).slice(2, 8)}`
++    turn.hadToolActivity = true
+     const result = await new Promise<McpCallToolResult>((resolve) => {
+       turn.pendingMcpCalls.set(toolCallId, {
+         toolCallId,
+@@ -2327,6 +2433,7 @@
+         resolved: false,
+         resolve,
+       }
++      turn.hadToolActivity = true
+       turn.pendingMcpCalls.set(toolCallId, entry)
+
+       const onAbort = () => {
+@@ -2382,6 +2489,7 @@
+
+     for (const call of unsent) {
+       call.emittedToOpenCode = true
++      turn.hadToolActivity = true
+       turn.dispatchedCallIds.add(call.toolCallId)
+       const jsonInput = JSON.stringify(call.args ?? {})
+       this.emitPart(turn, {
+@@ -2601,9 +2709,9 @@
+       if (typeof text !== "string" || text.length === 0) return
+
+       if (STREAMED_API_ERROR_PATTERN.test(text)) {
+-        turn.abortedOnApiError = true
+         const bannerLine = text.trimStart().split(/\r?\n/, 1)[0] ?? text
+         if (isGlobalBreakerError(bannerLine)) {
++          turn.abortedOnApiError = true
+           // Fatal/auth-level: trip the global breaker and tear the session down.
+           const rec = this.tripCircuitBreaker(text, "global")
+           s.lastError = rec.reason
+@@ -2630,7 +2738,11 @@
+             `Antigravity ACP halted immediately after 1st upstream error to prevent retry loops:\n${text.trim()}`,
+             "api_error_halted",
+           )
+-        } else {
++          this.notifyChanged(s.sessionID)
++          return
++        }
++        if (API_ERROR_ABORT_PATTERN.test(bannerLine)) {
++          turn.abortedOnApiError = true
+           // Model-pool quota: trip only this model's bucket and keep the live
+           // session intact (proc, acpSessionId, and storage all preserved) so
+           // switching to a healthy model in another pool resumes seamlessly.
+@@ -2647,10 +2759,28 @@
+             `Antigravity ACP halted this turn on a ${bucket} quota error (60s cooldown for ${bucket} models — other model pools are unaffected, switch models to continue immediately):\n${text.trim()}`,
+             "quota_cooldown",
+           )
++          this.notifyChanged(s.sessionID)
++          return
+         }
++        // Suppress only known transient errors before any tool side effect.
++        const code = classifyTransientNetworkCode(bannerLine)
++        const count = turn.transientRetryBanners ?? 0
++        if (code && !turn.hadToolActivity && count < MAX_TRANSIENT_BANNER_RETRIES) {
++          turn.transientRetryBanners = count + 1
++          turn.unresolvedRetry = true
++          this.diag(s, "allowing agy internal retry", undefined, { code, count: count + 1 })
++          return
++        }
++        turn.abortedOnApiError = true
++        s.lastError = bannerLine.slice(0, 180)
++        if (s.proc && !s.proc.isClosed && s.acpSessionId) s.proc.notifyCancel(s.acpSessionId)
++        const reason = !code ? "api_error_halted" : turn.hadToolActivity
++          ? "network_interrupted_after_tools" : "transient_retry_exhausted"
++        this.finishTurnCleanStop(s, turn, `Antigravity ACP halted this turn: ${s.lastError}`, reason, true)
+         this.notifyChanged(s.sessionID)
+         return
+       }
++      turn.unresolvedRetry = false
+
+       if (turn.openReasoningId) {
+         const rid = turn.openReasoningId
+@@ -2697,6 +2827,9 @@
+         const rawInput = update.rawInput ?? update.args ?? {}
+         const { toolName, input } = mapNativeTool(name, update.kind, rawInput)
+         displayName = toolName
++        turn.hadToolActivity = true
++        turn.unresolvedRetry = false
++        turn.inactivityResume ??= s.proc?.suspendInactivity?.()
+         turn.activeNativeTools.set(callId, displayName)
+         logNativeTool(name, update.kind, rawInput, displayName)
+         const jsonInput = JSON.stringify(
+@@ -2733,6 +2866,9 @@
+
+       if (status === "completed" || status === "failed" || status === "error" || status === "cancelled") {
+         turn.activeNativeTools.delete(callId)
++        if (turn.activeNativeTools.size === 0 && turn.dispatchedCallIds.size === 0) {
++          this.releaseTurnInactivityPause(turn)
++        }
+         const isError = status !== "completed"
+         const resultPayload = extractToolContentText(update)
+         this.emitPart(turn, {
+@@ -3157,7 +3293,7 @@
+                   pending.abortCleanup = undefined
+                 }
+               }
+-              bridge.releaseTurnInactivityPause(existingTurn)
++              if (existingTurn.activeNativeTools.size === 0) bridge.releaseTurnInactivityPause(existingTurn)
+               s.proc?.touchActivity?.()
+
+               if (existingTurn.promptSettled) {
+@@ -3325,7 +3461,7 @@
+         let ensured: { proc: AcpProcess; acpSessionId: string; freshSession: boolean }
+         try {
+           if (needsHandoff) await bridge.softResetForHandoff(sessionID)
+-          ensured = await bridge.ensureAcpSession(s)
++          ensured = await bridge.ensureAcpSession(s, { signal: options.abortSignal })
+         } catch (err) {
+           if (err instanceof ConversationLockError) return lockFailure(err)
+           if (err instanceof PluginDisposedError || bridge.disposed) {
+@@ -3389,7 +3525,7 @@
+         if (isStaleInstall()) {
+           let retry: Awaited<ReturnType<typeof bridge.ensureAcpSession>>
+           try {
+-            retry = await bridge.ensureAcpSession(s)
++            retry = await bridge.ensureAcpSession(s, { signal: options.abortSignal })
+           } catch (err) {
+             if (err instanceof ConversationLockError) return lockFailure(err)
+             const failed = resumeFailedResponse(err)
+@@ -3453,7 +3589,12 @@
+
+         const stream = bridge.createBoundStream(s, turn, options.abortSignal, () => {
+           if (options.abortSignal?.aborted) return
++          turn.freshHandoffId =
++            s.pendingFreshHandoff === true && s.pendingFreshHandoffId === acpSessionId
++              ? acpSessionId
++              : undefined
+           s.pendingFreshHandoff = undefined
++          s.pendingFreshHandoffId = undefined
+           // Consumed here but persisted only after the prompt settles
+           // successfully: a failed first prompt retries with the preamble.
+           let consumedPreambleSessionId: string | undefined
+@@ -3483,6 +3624,14 @@
+           pending
+             .then((res) => {
+               if (turn.abortedOnApiError || bridge.disposed) return
++              s.consecutivePromptTimeouts = 0
++              if (turn.unresolvedRetry && s.activeTurn === turn) {
++                const message = "Antigravity ACP stopped without a response after a network retry."
++                s.lastError = message
++                bridge.finishTurnCleanStop(s, turn, message, "transient_retry_exhausted", true)
++                bridge.notifyChanged(sessionID)
++                return
++              }
+               if (consumedPreambleSessionId !== undefined) {
+                 // Fire-and-forget like before: settling has happened, and an
+                 // await here would delay turn teardown by storage round-trips.
+@@ -3516,6 +3665,12 @@
+             })
+             .catch((err) => {
+               if (turn.abortedOnApiError || bridge.disposed) return
++              if (turn.freshHandoffId && !turn.hadToolActivity && s.acpSessionId === turn.freshHandoffId) {
++                // The first prompt never settled on this fresh replacement:
++                // re-arm so a retry still delivers the text-only handoff.
++                s.pendingFreshHandoff = true
++                s.pendingFreshHandoffId = turn.freshHandoffId
++              }
+               if (consumedPreambleSessionId !== undefined && s.acpSessionId === consumedPreambleSessionId) {
+                 // The first prompt never settled on a live session: re-arm so
+                 // the retry still carries the preamble.
+@@ -3537,6 +3692,25 @@
+                 s.lastModeApplied = undefined
+                 s.settlingPrompt = undefined
+                 void bridge.retireProc(s, proc)
++
++                const prevTimeouts = s.consecutivePromptTimeouts ?? 0
++                if (!turn.hadToolActivity && prevTimeouts < MAX_CONSECUTIVE_TIMEOUT_RETRIES) {
++                  // Pre-tool inactivity timeout (e.g. blackholed TCP): retire
++                  // the wedged child, preserve stored session id for resume,
++                  // and surface a bounded retryable ETIMEDOUT to OpenCode Core.
++                  s.consecutivePromptTimeouts = prevTimeouts + 1
++                  bridge.releaseTurnInactivityPause(turn)
++                  if (turn.flushTimer) {
++                    clearTimeout(turn.flushTimer)
++                    turn.flushTimer = undefined
++                  }
++                  bridge.finishControllerWithError(turn, tagNetworkCode(error, "ETIMEDOUT"))
++                  if (s.activeTurn === turn) s.activeTurn = undefined
++                  bridge.notifyChanged(sessionID)
++                  return
++                }
++
++                s.consecutivePromptTimeouts = 0
+                 bridge.finishTurnCleanStop(
+                   s,
+                   turn,
+@@ -3548,9 +3722,14 @@
+                 return
+               }
+
+-              if (API_ERROR_ABORT_PATTERN.test(error.message)) {
++              s.consecutivePromptTimeouts = 0
++
++              const status = acpErrorStatus(error)
++              const authFailure = status === "PERMISSION_DENIED" || status === "UNAUTHENTICATED" ||
++                isGlobalBreakerError(error.message)
++              if (authFailure || isStructuredQuotaError(error) || API_ERROR_ABORT_PATTERN.test(error.message)) {
+                 turn.abortedOnApiError = true
+-                if (isGlobalBreakerError(error.message)) {
++                if (authFailure) {
+                   // Fatal/auth-level: trip the global breaker and tear the session down.
+                   const rec = bridge.tripCircuitBreaker(error.message, "global")
+                   s.lastError = rec.reason
+@@ -3594,6 +3773,22 @@
+                 return
+               }
+
++              const transientCode = classifyTransientNetworkCode(error)
++              if (transientCode && turn.hadToolActivity) {
++                // Tools already ran during this prompt: stop cleanly without
++                // tripping a quota cooldown or blindly replaying side effects.
++                s.lastError = error.message
++                bridge.finishTurnCleanStop(
++                  s,
++                  turn,
++                  `Antigravity ACP stopped after a transient network error during tool execution (${error.message}). Send a new message to continue.`,
++                  "network_interrupted_after_tools",
++                  true,
++                )
++                bridge.notifyChanged(sessionID)
++                return
++              }
++
+               bridge.releaseTurnInactivityPause(turn)
+               if (turn.flushTimer) {
+                 clearTimeout(turn.flushTimer)
+@@ -3619,7 +3814,8 @@
+               turn.dispatchedCallIds.clear()
+
+               s.lastError = error.message
+-              bridge.finishControllerWithError(turn, error)
++              const finalError = transientCode ? tagNetworkCode(error, transientCode) : error
++              bridge.finishControllerWithError(turn, finalError)
+               if (s.activeTurn === turn) s.activeTurn = undefined
+               bridge.scheduleIdleReap(s)
+               bridge.notifyChanged(sessionID)
+diff --git a/test/local-retry-optimization.test.ts b/test/local-retry-optimization.test.ts
+new file mode 100644
+index 0000000..8b2c5d6
+--- /dev/null
++++ b/test/local-retry-optimization.test.ts
+@@ -0,0 +1,743 @@
++import { describe, expect, test } from "bun:test"
++import { Effect } from "effect"
++import { AcpTimeoutError, type AcpSessionUpdate } from "../src/acp-client.js"
++import {
++  API_ERROR_ABORT_PATTERN,
++  STREAMED_API_ERROR_PATTERN,
++  classifyTransientNetworkCode,
++  isSyntheticRestartAfterError,
++} from "../src/history-sanitizer.js"
++import { SessionBridgeManager } from "../src/session-bridge.js"
++
++async function readAllParts(stream: ReadableStream<any>): Promise<any[]> {
++  const out: any[] = []
++  const reader = stream.getReader()
++  while (true) {
++    const { done, value } = await reader.read()
++    if (done) break
++    out.push(value)
++  }
++  return out
++}
++
++function makeMockCtx(store = new Map<string, any>()): any {
++  return {
++    log: {
++      debug: () => Effect.void,
++      info: () => Effect.void,
++      warn: () => Effect.void,
++      error: () => Effect.void,
++    },
++    storage: {
++      get: (k: string) => Effect.sync(() => store.get(k)),
++      set: (k: string, v: any) => Effect.sync(() => { store.set(k, v) }),
++      remove: (k: string) => Effect.sync(() => { store.delete(k) }),
++    },
++    session: {
++      get: () => Effect.succeed(undefined),
++      update: () => Effect.void,
++    },
++    provider: {
++      reload: () => Effect.void,
++    },
++  }
++}
++
++function makeFakeProc(overrides: {
++  sessionId?: string
++  onPrompt?: (
++    sid: string,
++    blocks: any[],
++    emit: (u: AcpSessionUpdate) => void,
++    procState: { closed: boolean; cancels: number; onExit?: (code: number | null, signal: any, tail: string) => void },
++  ) => Promise<any>
++  onResume?: (params: any) => Promise<any>
++  onNewSession?: (params: any) => Promise<any>
++} = {}) {
++  return (opts: any) => {
++    const state = {
++      disposed: false,
++      closed: false,
++      cancels: 0,
++      prompts: [] as any[],
++      resumes: 0,
++      onExit: opts.onExit,
++    }
++    const sid = overrides.sessionId ?? "acp-retry-1"
++    const emit = (u: AcpSessionUpdate) => opts.onUpdate?.(sid, u)
++    const proc: any = {
++      state,
++      get disposed() {
++        return state.disposed
++      },
++      get isClosed() {
++        return state.closed
++      },
++      initialize: async () => ({ protocolVersion: 1 }),
++      authenticate: async () => ({}),
++      newSession: async (params: any) => {
++        if (overrides.onNewSession) return overrides.onNewSession(params)
++        return { sessionId: sid }
++      },
++      resumeSession: async (params: any) => {
++        state.resumes++
++        if (overrides.onResume) return overrides.onResume(params)
++        return { sessionId: params.sessionId }
++      },
++      setModel: async () => {},
++      setConfigOption: async () => {},
++      setMode: async () => {},
++      notifyCancel: () => {
++        state.cancels++
++      },
++      cancel: async () => {
++        state.cancels++
++      },
++      killImmediate: () => {
++        state.closed = true
++      },
++      dispose: async () => {
++        state.disposed = true
++        state.closed = true
++      },
++      suspendInactivity: () => () => {},
++      prompt: async (promptSid: string, blocks: any[]) => {
++        state.prompts.push({ sid: promptSid, blocks })
++        if (overrides.onPrompt) return overrides.onPrompt(promptSid, blocks, emit, state)
++        emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } as any)
++        return { stopReason: "end_turn" }
++      },
++    }
++    return proc
++  }
++}
++
++describe("local retry path optimization", () => {
++  test("classifies transient network and 5xx errors while excluding quota/auth/4xx/cert/local-timeout", () => {
++    expect(classifyTransientNetworkCode(new Error('Post "https://api.example": dial tcp: lookup host: no such host'))).toBe("ENOTFOUND")
++    expect(classifyTransientNetworkCode(new Error("connect: network is unreachable"))).toBe("ENETUNREACH")
++    expect(classifyTransientNetworkCode(new Error("proxyconnect tcp 192.168.2.5:7891: connection refused"))).toBe("ECONNREFUSED")
++    expect(classifyTransientNetworkCode(new Error("net/http: TLS handshake timeout"))).toBe("ETIMEDOUT")
++    expect(classifyTransientNetworkCode(new Error("context deadline exceeded (code 504)"))).toBe("ETIMEDOUT")
++    expect(classifyTransientNetworkCode(new Error('Post "https://api.example": read tcp: connection reset by peer'))).toBe("ECONNRESET")
++    expect(classifyTransientNetworkCode(new Error('Post "https://api.example": unexpected EOF'))).toBe("ECONNRESET")
++    expect(classifyTransientNetworkCode(new Error("API error (attempt 3): UNAVAILABLE (code 503): service unavailable"))).toBe("ECONNRESET")
++    expect(classifyTransientNetworkCode(Object.assign(new Error("upstream failed"), { acpCode: -32603, acpData: { status: "UNAVAILABLE" } }))).toBe("ECONNRESET")
++    expect(classifyTransientNetworkCode(Object.assign(new Error("deadline"), { acpCode: -32603, acpData: { status: "DEADLINE_EXCEEDED" } }))).toBe("ETIMEDOUT")
++
++    // Must NEVER classify quota/auth/4xx/cert/local RPC timeout/generic -32603 as transient network
++    expect(classifyTransientNetworkCode(new Error("API error (attempt 1): RESOURCE_EXHAUSTED (code 429)"))).toBeUndefined()
++    expect(classifyTransientNetworkCode(new Error("API error (attempt 1): PERMISSION_DENIED (code 403)"))).toBeUndefined()
++    expect(classifyTransientNetworkCode(new Error("UNAUTHENTICATED (code 401)"))).toBeUndefined()
++    expect(classifyTransientNetworkCode(Object.assign(new Error("quota"), { acpCode: -32603, acpData: { status: "RESOURCE_EXHAUSTED" } }))).toBeUndefined()
++    expect(classifyTransientNetworkCode(Object.assign(new Error("auth required"), { acpCode: -32000 }))).toBeUndefined()
++    expect(classifyTransientNetworkCode(Object.assign(new Error("Internal error (ACP code -32603)"), { acpCode: -32603 }))).toBeUndefined()
++    expect(classifyTransientNetworkCode(new Error("ACP request session/resume timed out after 30000ms"))).toBeUndefined()
++    expect(classifyTransientNetworkCode(new Error("x509: certificate signed by unknown authority"))).toBeUndefined()
++    expect(classifyTransientNetworkCode(new Error("INVALID_ARGUMENT (code 400): bad prompt"))).toBeUndefined()
++    expect(classifyTransientNetworkCode(Object.assign(new Error("model unavailable"), { acpData: { status: "INVALID_ARGUMENT" } }))).toBeUndefined()
++
++    // Narrowed API_ERROR_ABORT_PATTERN only hits quota/auth, not transient banners
++    expect(API_ERROR_ABORT_PATTERN.test("⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429)")).toBe(true)
++    expect(API_ERROR_ABORT_PATTERN.test("⚠ API error (attempt 1): PERMISSION_DENIED (code 403)")).toBe(true)
++    expect(API_ERROR_ABORT_PATTERN.test("⚠ API error (attempt 1): connection reset by peer")).toBe(false)
++    expect(API_ERROR_ABORT_PATTERN.test("⚠ API error (attempt 2): UNAVAILABLE (code 503)")).toBe(false)
++    expect(STREAMED_API_ERROR_PATTERN.test("⚠ API error (attempt 1): connection reset by peer")).toBe(true)
++  })
++
++  test("streamed transient network banner lets agy retry silently without cooldown or banner pollution", async () => {
++    const procs: any[] = []
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: (opts) => {
++        const p = makeFakeProc({
++          onPrompt: async (_sid, _blocks, emit) => {
++            emit({
++              sessionUpdate: "agent_message_chunk",
++              content: { type: "text", text: "⚠ API error (attempt 1): dial tcp: connection reset by peer" },
++            } as any)
++            emit({
++              sessionUpdate: "agent_message_chunk",
++              content: { type: "text", text: "⚠ API error (attempt 2): UNAVAILABLE (code 503)" },
++            } as any)
++            emit({
++              sessionUpdate: "agent_message_chunk",
++              content: { type: "text", text: "Recovered answer" },
++            } as any)
++            return { stopReason: "end_turn" }
++          },
++        })(opts)
++        procs.push(p)
++        return p
++      },
++    })
++
++    const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++      headers: { "x-opencode-session-id": "ses-transient-banner" },
++    } as any)
++    const parts = await readAllParts(res.stream)
++    const text = parts.filter((p) => p.type === "text-delta").map((p) => p.delta).join("")
++    expect(text).toBe("Recovered answer")
++    expect(parts.some((p) => p.type === "error")).toBe(false)
++    expect(parts.find((p) => p.type === "finish")?.finishReason?.unified).toBe("stop")
++    expect(procs[0].state.cancels).toBe(0)
++    expect(bridge.getState("ses-transient-banner").cooldownUntil).toBeNull()
++    await bridge.disposeAll()
++  })
++
++  test("non-retryable and post-tool banners stop immediately; a swallowed retry is not a blank success", async () => {
++    for (const [message, afterTool, expected] of [
++      ["INVALID_ARGUMENT (code 400)", false, "api_error_halted"],
++      ["x509: certificate signed by unknown authority", false, "api_error_halted"],
++      ["connection reset by peer", true, "network_interrupted_after_tools"],
++      ["connection reset by peer", false, "transient_retry_exhausted"],
++    ] as const) {
++      let cancels = 0
++      const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++        flockPath: null,
++        createProc: makeFakeProc({
++          onPrompt: async (_sid, _blocks, emit, state) => {
++            if (afterTool) emit({ sessionUpdate: "tool_call", toolCallId: "a", kind: "edit" } as any)
++            emit({ sessionUpdate: "agent_message_chunk", content: {
++              type: "text", text: `⚠ API error (attempt 1): ${message}`,
++            } } as any)
++            cancels = state.cancels
++            return { stopReason: "end_turn" }
++          },
++        }),
++      })
++      const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++        prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++        headers: { "x-opencode-session-id": "ses-review-banner" },
++      } as any)
++      const parts = await readAllParts(res.stream)
++      expect(parts.find((part) => part.type === "finish")?.finishReason.raw).toBe(expected)
++      expect(parts.some((part) => part.type === "text-delta" && part.delta.length > 0)).toBe(true)
++      expect(cancels).toBe(expected === "transient_retry_exhausted" ? 0 : 1)
++      expect(bridge.getState("ses-review-banner").cooldownUntil).toBeNull()
++      await bridge.disposeAll()
++    }
++  })
++
++  test("streamed 429 quota banner still cancels immediately and trips pool cooldown", async () => {
++    const procs: any[] = []
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: (opts) => {
++        const p = makeFakeProc({
++          onPrompt: async (_sid, _blocks, emit) => {
++            emit({
++              sessionUpdate: "agent_message_chunk",
++              content: { type: "text", text: "⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429): Individual quota reached" },
++            } as any)
++            return { stopReason: "cancelled" }
++          },
++        })(opts)
++        procs.push(p)
++        return p
++      },
++    })
++
++    const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++      headers: { "x-opencode-session-id": "ses-quota-banner" },
++    } as any)
++    const parts = await readAllParts(res.stream)
++    expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("quota_cooldown")
++    expect(procs[0].state.cancels).toBe(1)
++    expect(bridge.getState("ses-quota-banner").cooldownUntil).toBeGreaterThan(Date.now())
++    await bridge.disposeAll()
++  })
++
++  test("runaway transient banners (>5) cap out cleanly without tripping quota cooldown", async () => {
++    const procs: any[] = []
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: (opts) => {
++        const p = makeFakeProc({
++          onPrompt: async (_sid, _blocks, emit) => {
++            for (let i = 1; i <= 6; i++) {
++              emit({
++                sessionUpdate: "agent_message_chunk",
++                content: { type: "text", text: `⚠ API error (attempt ${i}): connection reset by peer` },
++              } as any)
++            }
++            return { stopReason: "cancelled" }
++          },
++        })(opts)
++        procs.push(p)
++        return p
++      },
++    })
++
++    const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++      headers: { "x-opencode-session-id": "ses-runaway-banner" },
++    } as any)
++    const parts = await readAllParts(res.stream)
++    expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("transient_retry_exhausted")
++    expect(procs[0].state.cancels).toBe(1)
++    expect(bridge.getState("ses-runaway-banner").cooldownUntil).toBeNull()
++    await bridge.disposeAll()
++  })
++
++  test("prompt transient network failure before tools tags POSIX error.code for OpenCode Core retry", async () => {
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: makeFakeProc({
++        onPrompt: async () => {
++          throw new Error('API error (attempt 3): Post "https://api.example": dial tcp: lookup host: no such host')
++        },
++      }),
++    })
++
++    const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++      headers: { "x-opencode-session-id": "ses-net-fail" },
++    } as any)
++    const parts = await readAllParts(res.stream)
++    const errPart = parts.find((p) => p.type === "error")
++    expect(errPart).toBeDefined()
++    expect((errPart.error as NodeJS.ErrnoException).code).toBe("ENOTFOUND")
++    expect(bridge.getState("ses-net-fail").cooldownUntil).toBeNull()
++    await bridge.disposeAll()
++  })
++
++  test("prompt transient network failure AFTER tool activity stops cleanly without blind replay or cooldown", async () => {
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: makeFakeProc({
++        onPrompt: async (_sid, _blocks, emit) => {
++          emit({
++            sessionUpdate: "tool_call",
++            toolCallId: "native_1",
++            title: "write_file",
++            kind: "edit",
++            rawInput: { path: "a.txt" },
++          } as any)
++          emit({
++            sessionUpdate: "tool_call_update",
++            toolCallId: "native_1",
++            status: "completed",
++            rawOutput: "ok",
++          } as any)
++          throw new Error('Post "https://api.example": read tcp: connection reset by peer')
++        },
++      }),
++    })
++
++    const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "edit a.txt" }] }],
++      headers: { "x-opencode-session-id": "ses-post-tool-net" },
++    } as any)
++    const parts = await readAllParts(res.stream)
++    expect(parts.some((p) => p.type === "error")).toBe(false)
++    expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("network_interrupted_after_tools")
++    expect(bridge.getState("ses-post-tool-net").cooldownUntil).toBeNull()
++    await bridge.disposeAll()
++  })
++
++  test("inactivity is paused until the last native tool finishes, including cancellation", async () => {
++    let pauses = 0
++    const observed: number[] = []
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: (opts) => {
++        const proc = makeFakeProc({
++          onPrompt: async (_sid, _blocks, emit) => {
++            for (const id of ["a", "b"]) {
++              emit({ sessionUpdate: "tool_call", toolCallId: id, kind: "execute" } as any)
++              observed.push(pauses)
++            }
++            for (const [id, status] of [["a", "completed"], ["b", "cancelled"]]) {
++              emit({ sessionUpdate: "tool_call_update", toolCallId: id, status } as any)
++              observed.push(pauses)
++            }
++            return { stopReason: "end_turn" }
++          },
++        })(opts)
++        proc.suspendInactivity = () => { pauses++; return () => { pauses-- } }
++        return proc
++      },
++    })
++    const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "run" }] }],
++      headers: { "x-opencode-session-id": "ses-native-wait" },
++    } as any)
++    await readAllParts(res.stream)
++    expect(observed).toEqual([1, 1, 1, 0])
++    expect(pauses).toBe(0)
++    await bridge.disposeAll()
++  })
++
++  test("AcpTimeoutError before tools retries up to 2 times via ETIMEDOUT then stops cleanly, and resets after success", async () => {
++    let calls = 0
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: makeFakeProc({
++        onPrompt: async (_sid, _blocks, emit) => {
++          calls++
++          if (calls <= 3) {
++            throw new AcpTimeoutError("session/prompt", 300_000)
++          }
++          if (calls === 4) {
++            emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } as any)
++            return { stopReason: "end_turn" }
++          }
++          throw new AcpTimeoutError("session/prompt", 300_000)
++        },
++      }),
++    })
++    const lm = bridge.createLanguageModel("gemini-4-neon")
++    const run = async () =>
++      readAllParts(
++        (
++          await lm.doStream({
++            prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
++            headers: { "x-opencode-session-id": "ses-timeout-cap" },
++          } as any)
++        ).stream,
++      )
++
++    // Attempt 1 & 2: retryable ETIMEDOUT
++    const p1 = await run()
++    expect((p1.find((p) => p.type === "error")?.error as NodeJS.ErrnoException)?.code).toBe("ETIMEDOUT")
++    const p2 = await run()
++    expect((p2.find((p) => p.type === "error")?.error as NodeJS.ErrnoException)?.code).toBe("ETIMEDOUT")
++    // Attempt 3: cap reached -> clean stop agy_prompt_timeout
++    const p3 = await run()
++    expect(p3.some((p) => p.type === "error")).toBe(false)
++    expect(p3.find((p) => p.type === "finish")?.finishReason?.raw).toBe("agy_prompt_timeout")
++    // Attempt 4: succeeds -> resets consecutive timeout counter
++    const p4 = await run()
++    expect(p4.find((p) => p.type === "finish")?.finishReason?.unified).toBe("stop")
++    // Attempt 5: retryable ETIMEDOUT again
++    const p5 = await run()
++    expect((p5.find((p) => p.type === "error")?.error as NodeJS.ErrnoException)?.code).toBe("ETIMEDOUT")
++    await bridge.disposeAll()
++  })
++
++  test("an unacknowledged fresh handoff survives a rejection and a worker exit before resume", async () => {
++    let promptCalls = 0
++    const receivedPrompts: any[][] = []
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: makeFakeProc({
++        onPrompt: async (_sid, blocks, emit, state) => {
++          promptCalls++
++          receivedPrompts.push(blocks)
++          if (promptCalls === 1) {
++            throw new Error("proxyconnect tcp 192.168.2.5:7891: connection refused")
++          }
++          if (promptCalls === 2) {
++            state.closed = true
++            state.onExit?.(1, null, "connection reset by peer")
++            throw new Error("connection reset by peer")
++          }
++          emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } } as any)
++          return { stopReason: "end_turn" }
++        },
++      }),
++    })
++    const prompt: any = [
++      { role: "user", content: [{ type: "text", text: "earlier question" }] },
++      { role: "assistant", providerOptions: { "antigravity-acp": { acp: true } }, content: [{ type: "text", text: "earlier answer" }] },
++      { role: "user", content: [{ type: "text", text: "follow-up" }] },
++    ]
++    const lm = bridge.createLanguageModel("gemini-4-neon")
++    const r1 = await readAllParts(
++      (await lm.doStream({ prompt, headers: { "x-opencode-session-id": "ses-handoff-retry" } } as any)).stream,
++    )
++    expect((r1.find((p) => p.type === "error")?.error as NodeJS.ErrnoException)?.code).toBe("ECONNREFUSED")
++
++    const r2 = await readAllParts(
++      (await lm.doStream({ prompt, headers: { "x-opencode-session-id": "ses-handoff-retry" } } as any)).stream,
++    )
++    expect(r2.find((p) => p.type === "error")?.error.code).toBe("ECONNRESET")
++    const r3 = await readAllParts(
++      (await lm.doStream({ prompt, headers: { "x-opencode-session-id": "ses-handoff-retry" } } as any)).stream,
++    )
++    expect(r3.find((p) => p.type === "finish")?.finishReason?.unified).toBe("stop")
++    expect(receivedPrompts).toHaveLength(3)
++    for (const blocks of receivedPrompts) {
++      expect(blocks.map((b: any) => b.text).join("\n")).toContain("earlier answer")
++    }
++    await bridge.disposeAll()
++  })
++
++  test("session/resume retries transient network errors locally before succeeding without losing stored id", async () => {
++    const store = new Map<string, any>([["antigravity-acp:session:ses-resume-net", "acp-stored"]])
++    let resumeAttempts = 0
++    let newSessionCalls = 0
++    const bridge = new SessionBridgeManager(makeMockCtx(store), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      resumeRetryDelaysMs: [1, 1],
++      createProc: makeFakeProc({
++        onResume: async () => {
++          resumeAttempts++
++          if (resumeAttempts < 3) {
++            throw new Error("dial tcp: connection reset by peer")
++          }
++          return { sessionId: "acp-stored" }
++        },
++        onNewSession: async () => {
++          newSessionCalls++
++          return { sessionId: "acp-new" }
++        },
++      }),
++    })
++
++    const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++      headers: { "x-opencode-session-id": "ses-resume-net" },
++    } as any)
++    const parts = await readAllParts(res.stream)
++    expect(parts.find((p) => p.type === "finish")?.finishReason?.unified).toBe("stop")
++    expect(resumeAttempts).toBe(3)
++    expect(newSessionCalls).toBe(0)
++    expect(store.get("antigravity-acp:session:ses-resume-net")).toBe("acp-stored")
++    await bridge.disposeAll()
++  })
++
++  test("session/resume persistent transient network failure bubbles POSIX code to OpenCode Core without session/new", async () => {
++    const store = new Map<string, any>([["antigravity-acp:session:ses-resume-offline", "acp-stored"]])
++    let resumeAttempts = 0
++    let newSessionCalls = 0
++    const bridge = new SessionBridgeManager(makeMockCtx(store), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      resumeRetryDelaysMs: [1, 1],
++      createProc: makeFakeProc({
++        onResume: async () => {
++          resumeAttempts++
++          throw new Error("dial tcp: lookup api.antigravity.google: no such host")
++        },
++        onNewSession: async () => {
++          newSessionCalls++
++          return { sessionId: "acp-new" }
++        },
++      }),
++    })
++
++    let caught: any
++    try {
++      await bridge.createLanguageModel("gemini-4-neon").doStream({
++        prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++        headers: { "x-opencode-session-id": "ses-resume-offline" },
++      } as any)
++    } catch (err) {
++      caught = err
++    }
++    expect(caught).toBeInstanceOf(Error)
++    expect((caught as NodeJS.ErrnoException).code).toBe("ENOTFOUND")
++    expect(resumeAttempts).toBe(3)
++    expect(newSessionCalls).toBe(0)
++    expect(store.get("antigravity-acp:session:ses-resume-offline")).toBe("acp-stored")
++    await bridge.disposeAll()
++  })
++
++  test("isSyntheticRestartAfterError ignores transient network banners but still blocks quota/auth halts", () => {
++    expect(
++      isSyntheticRestartAfterError([
++        {
++          role: "assistant",
++          content: [{ type: "text", text: "⚠ API error (attempt 1): connection reset by peer" }],
++        },
++        {
++          role: "user",
++          content: [{ type: "text", text: "The server restarted while you were working. Continue." }],
++        },
++      ] as any),
++    ).toBe(false)
++
++    expect(
++      isSyntheticRestartAfterError([
++        {
++          role: "assistant",
++          content: [{ type: "text", text: "⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429)" }],
++        },
++        {
++          role: "user",
++          content: [{ type: "text", text: "The server restarted while you were working. Continue." }],
++        },
++      ] as any),
++    ).toBe(true)
++  })
++
++  test("AcpTimeoutError after tool activity stops cleanly without blind replay", async () => {
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: makeFakeProc({
++        onPrompt: async (_sid, _blocks, emit) => {
++          emit({
++            sessionUpdate: "tool_call",
++            toolCallId: "native_t1",
++            title: "run_command",
++            kind: "execute",
++            rawInput: { command: "echo hi" },
++          } as any)
++          throw new AcpTimeoutError("session/prompt", 300_000)
++        },
++      }),
++    })
++
++    const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "run command" }] }],
++      headers: { "x-opencode-session-id": "ses-timeout-after-tools" },
++    } as any)
++    const parts = await readAllParts(res.stream)
++    expect(parts.some((p) => p.type === "error")).toBe(false)
++    expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("agy_prompt_timeout")
++    await bridge.disposeAll()
++  })
++
++  test("structured quota error on prompt rejection trips pool cooldown even without 429 in message", async () => {
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: makeFakeProc({
++        onPrompt: async () => {
++          throw Object.assign(new Error("Quota exceeded"), {
++            acpCode: -32603,
++            acpData: { status: "RESOURCE_EXHAUSTED" },
++          })
++        },
++      }),
++    })
++
++    const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++      headers: { "x-opencode-session-id": "ses-struct-quota" },
++    } as any)
++    const parts = await readAllParts(res.stream)
++    expect(parts.some((p) => p.type === "error")).toBe(false)
++    expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("quota_cooldown")
++    expect(bridge.getState("ses-struct-quota").cooldownUntil).toBeGreaterThan(Date.now())
++    await bridge.disposeAll()
++  })
++
++  test("a structured authentication refusal opens the global breaker without a status in the message", async () => {
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: makeFakeProc({
++        onPrompt: async () => {
++          throw Object.assign(new Error("denied"), { acpData: { status: "PERMISSION_DENIED" } })
++        },
++      }),
++    })
++    const args = {
++      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++      headers: { "x-opencode-session-id": "ses-struct-auth" },
++    } as any
++    for (const [model, reason] of [["gemini-4-neon", "api_error_halted"], ["claude-opus-5-5", "circuit_open"]]) {
++      const parts = await readAllParts((await bridge.createLanguageModel(model).doStream(args)).stream)
++      expect(parts.find((part) => part.type === "finish")?.finishReason.raw).toBe(reason)
++    }
++    await bridge.disposeAll()
++  })
++
++  test("unexpected proc exit caused by network error tags POSIX code only when no tools ran", async () => {
++    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: makeFakeProc({
++        onPrompt: async (_sid, _blocks, emit, state) => {
++          state.closed = true
++          state.onExit?.(1, null, "dial tcp: connection reset by peer")
++          return new Promise(() => {})
++        },
++      }),
++    })
++
++    const res = await bridge.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++      headers: { "x-opencode-session-id": "ses-exit-net" },
++    } as any)
++    const parts = await readAllParts(res.stream)
++    expect((parts.find((p) => p.type === "error")?.error as NodeJS.ErrnoException)?.code).toBe("ECONNRESET")
++    await bridge.disposeAll()
++
++    const bridgeAfterTool = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      createProc: makeFakeProc({
++        onPrompt: async (_sid, _blocks, emit, state) => {
++          emit({
++            sessionUpdate: "tool_call",
++            toolCallId: "native_e1",
++            title: "write_file",
++            kind: "edit",
++            rawInput: { path: "b.txt" },
++          } as any)
++          state.closed = true
++          state.onExit?.(1, null, "dial tcp: connection reset by peer")
++          return new Promise(() => {})
++        },
++      }),
++    })
++    const res2 = await bridgeAfterTool.createLanguageModel("gemini-4-neon").doStream({
++      prompt: [{ role: "user", content: [{ type: "text", text: "write b.txt" }] }],
++      headers: { "x-opencode-session-id": "ses-exit-after-tool" },
++    } as any)
++    const parts2 = await readAllParts(res2.stream)
++    expect((parts2.find((p) => p.type === "error")?.error as NodeJS.ErrnoException)?.code).toBeUndefined()
++    await bridgeAfterTool.disposeAll()
++  })
++
++  test("cancellation during resume takes precedence over fallback, network errors and returned ids", async () => {
++    for (const failure of [Object.assign(new Error("gone"), { acpCode: -32002 }), new Error("connection reset"), null]) {
++      const store = new Map([["antigravity-acp:session:ses-cancel-inflight", "saved"]])
++      const ac = new AbortController()
++      let newSessions = 0
++      const bridge = new SessionBridgeManager(makeMockCtx(store), "/tmp/acp-retry", undefined, {
++        flockPath: null,
++        createProc: makeFakeProc({
++          onResume: async () => {
++            ac.abort()
++            if (failure) throw failure
++            return { sessionId: "other" }
++          },
++          onNewSession: async () => { newSessions++; return { sessionId: "replacement" } },
++        }),
++      })
++      await expect(bridge.createLanguageModel("gemini-4-neon").doStream({
++        prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++        headers: { "x-opencode-session-id": "ses-cancel-inflight" },
++        abortSignal: ac.signal,
++      } as any)).rejects.toMatchObject({ name: "AbortError" })
++      expect(newSessions).toBe(0)
++      expect(store.get("antigravity-acp:session:ses-cancel-inflight")).toBe("saved")
++      await bridge.disposeAll()
++    }
++  })
++
++  test("session/resume local retry aborts immediately when AbortSignal fires during backoff", async () => {
++    const store = new Map<string, any>([["antigravity-acp:session:ses-resume-abort", "acp-stored"]])
++    const ac = new AbortController()
++    let resumeAttempts = 0
++    const bridge = new SessionBridgeManager(makeMockCtx(store), "/tmp/acp-retry", undefined, {
++      flockPath: null,
++      resumeRetryDelaysMs: [10_000, 10_000],
++      createProc: makeFakeProc({
++        onResume: async () => {
++          resumeAttempts++
++          setTimeout(() => ac.abort(), 15)
++          throw new Error("dial tcp: connection reset by peer")
++        },
++      }),
++    })
++
++    const started = Date.now()
++    let caught: any
++    try {
++      await bridge.createLanguageModel("gemini-4-neon").doStream({
++        prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
++        headers: { "x-opencode-session-id": "ses-resume-abort" },
++        abortSignal: ac.signal,
++      } as any)
++    } catch (err) {
++      caught = err
++    }
++    expect(caught?.name).toBe("AbortError")
++    expect(resumeAttempts).toBe(1)
++    expect(Date.now() - started).toBeLessThan(1000)
++    await bridge.disposeAll()
++  })
++})
