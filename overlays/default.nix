@@ -298,6 +298,9 @@ in
   };
 
   antigravity-cli = import ./pkgs/antigravity-cli { inherit final prev; };
+  antigravity-hub = import ./pkgs/antigravity-hub { inherit final prev; };
+  agy-fast = final.callPackage ./pkgs/agy-fast { };
+  agy-powertools = final.callPackage ./pkgs/agy-powertools { };
   dingtalk = dingtalkPkg;
   freedownloadmanager = import ./pkgs/freedownloadmanager { inherit inputs final prev; };
   ghidra-mcp-bridge = if ghidraMcpPackages != null then ghidraMcpPackages.bridge else null;
