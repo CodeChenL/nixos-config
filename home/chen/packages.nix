@@ -582,6 +582,11 @@ in
     # ChenIdeaCentre 与 ChenXiaomiElish（平板）import，共享的 packages-cli.nix
     # 还被无头构建机（Asahi / Radxa / WSL）import，GUI 运行时不该拖进去。
     opencode-desktop-v2
+    # Antigravity App（桌面客户端，命令 antigravity，与 packages-cli.nix 的
+    # programs.antigravity-cli / agy 互补且无路径冲突）：overlay 复用
+    # nixpkgs-unstable 构建逻辑并追新至上游 2.43.1（见 overlays/pkgs/antigravity-hub），
+    # 原生支持 x86_64-linux / aarch64-linux，仅随本文件装到桌面主机。
+    antigravity-hub
     # reclaude 在 packages-cli.nix（AI CLI 区）声明 —— 本文件 import 了它，
     # 不要重复列。
   ] ++ lib.optionals (supportedOnCurrentSystem syslinux) [
